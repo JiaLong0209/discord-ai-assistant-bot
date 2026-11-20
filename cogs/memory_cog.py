@@ -22,11 +22,15 @@ class MemoryCog(commands.Cog, name="Memory"):
         self,
         bot: commands.Bot,
         memory_service: Optional[MemoryService] = None,
-        responder: Optional[AIResponder] = None
+        responder: Optional[AIResponder] = None,
+        threshold_len: int = 1800,
+        preview_len: int = 1500
     ) -> None:
         self.bot = bot
         self.memory_service = memory_service
         self.responder = responder
+        self.threshold_len = threshold_len
+        self.preview_len = preview_len
 
     memory_group = app_commands.Group(name="memory", description="Manage persistent server memory (memory.md)")
 
@@ -38,11 +42,11 @@ class MemoryCog(commands.Cog, name="Memory"):
         ctx = GuildContext.from_interaction(interaction)
         memory_content = self.memory_service.get_memory(ctx.id, ctx.name)
 
-        if len(memory_content) <= 1800:
+        if len(memory_content) <= self.threshold_len:
             await interaction.response.send_message(f"```markdown\n{memory_content}\n```", ephemeral=False)
         else:
             file = discord.File(io.BytesIO(memory_content.encode("utf-8")), filename="memory.md")
-            summary = memory_content[:1500] + "\n\n*(Full memory attached below)*"
+            summary = memory_content[:self.preview_len] + "\n\n*(Full memory attached below)*"
             await interaction.response.send_message(f"```markdown\n{summary}\n```", file=file, ephemeral=False)
 
     @memory_group.command(name="add", description="Add a note or fact to this server's memory.")
@@ -81,15 +85,15 @@ class MemoryCog(commands.Cog, name="Memory"):
         updated_memory = await self.memory_service.consolidate_memory(
             guild_id=ctx.id,
             guild_name=ctx.name,
-            gemini_service=self.responder.gemini,
+            ai_provider=self.responder.ai_provider,
             recent_messages=history
         )
 
-        if len(updated_memory) <= 1800:
+        if len(updated_memory) <= self.threshold_len:
             await interaction.followup.send(f"Memory updated and compacted:\n```markdown\n{updated_memory}\n```")
         else:
             file = discord.File(io.BytesIO(updated_memory.encode("utf-8")), filename="memory.md")
-            summary = updated_memory[:1500] + "\n\n*(Full memory attached below)*"
+            summary = updated_memory[:self.preview_len] + "\n\n*(Full memory attached below)*"
             await interaction.followup.send(f"Memory updated and compacted:\n```markdown\n{summary}\n```", file=file)
 
     @app_commands.command(name="toggle_memory", description="Toggle whether AI uses persistent server memory (memory.md).")
@@ -101,9 +105,36 @@ class MemoryCog(commands.Cog, name="Memory"):
             status = "unavailable"
         await interaction.response.send_message(f"Server memory injection is now **{status}**.")
 
+    @memory_group.command(
+        name="toggle_rag",
+        description="開啟或關閉 Memory 向量 RAG 檢索 (Enable or disable Memory RAG retrieval)"
+    )
+    @app_commands.describe(enable="True 為開啟 RAG 向量過濾，False 為關閉 (回退完整注入全檔)")
+    async def toggle_rag_command(self, interaction: discord.Interaction, enable: bool) -> None:
+        if not await require_service(interaction, self.memory_service, "Memory service"):
+            return
+
+        ctx = GuildContext.from_interaction(interaction)
+        self.memory_service.set_rag_enabled(ctx.id, enable)
+        status_text = "🟢 開啟 (Enabled - 向量精準檢索)" if enable else "🔴 關閉 (Disabled - 注入完整 memory.md)"
+        await interaction.response.send_message(
+            f"✅ 本伺服器 Memory RAG 向量檢索已切換為：**{status_text}**。\n"
+            f"> 當 RAG 關閉時，對話將 100% 採用原始模式注入完整 `memory.md`。",
+            ephemeral=True
+        )
+
 
 async def setup(bot: commands.Bot) -> None:
     memory_service = getattr(bot, "memory_service", None)
     responder = getattr(bot, "ai_responder", None)
-    await bot.add_cog(MemoryCog(bot=bot, memory_service=memory_service, responder=responder))
+    settings = getattr(bot, "settings", getattr(bot, "_settings", None))
+    threshold_len = settings.discord_safe_send_len if settings else 1800
+    preview_len = settings.discord_preview_len if settings else 1500
+    await bot.add_cog(MemoryCog(
+        bot=bot,
+        memory_service=memory_service,
+        responder=responder,
+        threshold_len=threshold_len,
+        preview_len=preview_len
+    ))
 

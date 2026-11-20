@@ -139,6 +139,7 @@ async def test_consolidate_memory(temp_memory_dir):
     mock_gemini = MagicMock()
     compacted_markdown = (
         "# Server Memory: AI Lab\n\n"
+        "- **Guild Name**: AI Lab\n"
         "## Known Members\n"
         "- **yoshitaka**: Founder and lead engineer\n\n"
         "## Server Facts & Lore\n"
@@ -160,6 +161,7 @@ async def test_consolidate_memory(temp_memory_dir):
         recent_messages=recent_history
     )
 
+    assert "- **Guild Name**: AI Lab" in result
     assert "**yoshitaka**: Founder and lead engineer" in result
     assert "Discussed server memory implementation" in result
     mock_gemini.compact_memory_text.assert_awaited_once()
@@ -233,4 +235,33 @@ async def test_toggle_memory_command(temp_memory_dir):
     assert cog.use_server_memory is True
     assert mock_responder.use_server_memory is True
     mock_interaction.response.send_message.assert_awaited_with("Server memory injection is now **enabled**.")
+
+
+def test_memory_rag_toggle_and_retrieval(temp_memory_dir):
+    service = MemoryService(base_dir=temp_memory_dir, enable_rag=True)
+    guild_id = 55555
+
+    # Check defaults
+    assert service.is_rag_enabled(guild_id) is True
+
+    # Toggle off
+    service.set_rag_enabled(guild_id, False)
+    assert service.is_rag_enabled(guild_id) is False
+
+    # When False, returns full memory verbatim
+    sample_content = (
+        "# Server Memory: Test Guild\n\n"
+        "- **Guild Name**: Test Guild\n"
+        "- **Guild ID**: 55555\n\n"
+        "## Known Members\n- UserA\n\n"
+        "## Server Facts & Lore\n- Fact1\n"
+    )
+    service.save_memory(guild_id, sample_content)
+    res_disabled = service.get_relevant_memory(guild_id, query="Who is UserA?")
+    assert res_disabled.strip() == sample_content.strip()
+
+    # Toggle on
+    service.set_rag_enabled(guild_id, True)
+    assert service.is_rag_enabled(guild_id) is True
+
 

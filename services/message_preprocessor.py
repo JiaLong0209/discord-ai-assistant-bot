@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import re
+from typing import List, Optional
 import discord
-from typing import List
 
 
 class MessagePreprocessor:
@@ -54,8 +56,51 @@ class MessagePreprocessor:
 
     @staticmethod
     def collect_images(message: discord.Message) -> list[discord.Attachment]:
-        attachments = list(message.attachments)
-        if message.reference and isinstance(message.reference.resolved, discord.Message):
+        attachments = list(message.attachments) if hasattr(message, "attachments") else []
+        if message.reference and hasattr(message.reference, "resolved") and hasattr(message.reference.resolved, "attachments"):
             attachments.extend(message.reference.resolved.attachments)
         return [a for a in attachments if a.content_type and a.content_type.startswith("image/")]
+
+    @staticmethod
+    def collect_midi(message: discord.Message) -> list[discord.Attachment]:
+        """Collect all .mid or .midi attachments from message and replied message."""
+        attachments = list(message.attachments) if hasattr(message, "attachments") else []
+        if message.reference and hasattr(message.reference, "resolved") and hasattr(message.reference.resolved, "attachments"):
+            attachments.extend(message.reference.resolved.attachments)
+
+        midi_list: list[discord.Attachment] = []
+        for a in attachments:
+            fname = (getattr(a, "filename", "") or "").lower()
+            ctype = (getattr(a, "content_type", "") or "").lower()
+            if fname.endswith((".mid", ".midi")) or ctype in ("audio/midi", "audio/x-midi", "audio/mid"):
+                midi_list.append(a)
+        return midi_list
+
+    @staticmethod
+    def collect_audio(message: discord.Message) -> list[discord.Attachment]:
+        """Collect all audio attachments (.mp3, .wav, .m4a, .flac, .ogg, etc.) from message and replied message."""
+        attachments = list(message.attachments) if hasattr(message, "attachments") else []
+        if message.reference and hasattr(message.reference, "resolved") and hasattr(message.reference.resolved, "attachments"):
+            attachments.extend(message.reference.resolved.attachments)
+
+        audio_list: list[discord.Attachment] = []
+        audio_exts = (".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".opus")
+        for a in attachments:
+            fname = (getattr(a, "filename", "") or "").lower()
+            ctype = (getattr(a, "content_type", "") or "").lower()
+            # Do not include MIDI files in general audio collection
+            if fname.endswith((".mid", ".midi")) or ctype in ("audio/midi", "audio/x-midi", "audio/mid"):
+                continue
+            if fname.endswith(audio_exts) or ctype.startswith("audio/"):
+                audio_list.append(a)
+        return audio_list
+
+    @staticmethod
+    def extract_youtube_url(text: str) -> Optional[str]:
+        """Extract the first YouTube URL from text if present."""
+        if not text or not isinstance(text, str):
+            return None
+        pattern = r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?[^\s<>\"']*v=|shorts/)|youtu\.be/)[a-zA-Z0-9_-]{11}(?:[^\s<>\"']*)?"
+        match = re.search(pattern, text)
+        return match.group(0) if match else None
 

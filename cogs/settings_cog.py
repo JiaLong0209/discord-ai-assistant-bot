@@ -10,7 +10,7 @@ from discord.ext import commands
 from services.ai_responder import AIResponder
 from services.voicevox import VoiceVoxService
 from services.voice_playback import VoicePlaybackService
-from services.gemini import GeminiService
+from services.providers.gemini_provider import GeminiProvider
 from utils.discord_context import GuildContext, require_service
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class SettingsCog(commands.Cog, name="Settings"):
     )
     async def change_system_prompt(self, interaction: discord.Interaction, prompt: str) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
-        self.responder.gemini.system_prompt = prompt
+        self.responder.ai_provider.system_prompt = prompt
         await interaction.followup.send(f"System prompt updated:\n`{prompt}`")
 
     @app_commands.command(
@@ -50,18 +50,64 @@ class SettingsCog(commands.Cog, name="Settings"):
         await interaction.response.defer(thinking=True, ephemeral=False)
         settings = getattr(self.bot, "_settings", None)
         default_prompt = settings.system_prompt if settings else ""
-        self.responder.gemini.system_prompt = default_prompt
+        self.responder.ai_provider.system_prompt = default_prompt
         await interaction.followup.send("System prompt reset to default.")
 
     @app_commands.command(
+        name="change_temperature",
+        description="Change AI sampling temperature (0.0 to 2.0). 0.0 is strict/factual with zero hallucination.",
+    )
+    @app_commands.describe(temperature="Sampling temperature, e.g. 0.0 (deterministic/strict) or 0.7 (creative).")
+    async def change_temperature(self, interaction: discord.Interaction, temperature: float) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=False)
+        clamped = max(0.0, min(float(temperature), 2.0))
+        self.responder.ai_provider.temperature = clamped
+        await interaction.followup.send(
+            f"🌡️ AI Temperature updated to **`{clamped:.2f}`**.\n"
+            f"- `0.00` ~ `0.10`: Deterministic, strict fact-checking, zero hallucination.\n"
+            f"- `0.70` ~ `1.00`: Creative, varied responses."
+        )
+
+    @app_commands.command(
+        name="show_temperature",
+        description="Display current AI sampling temperature.",
+    )
+    async def show_temperature(self, interaction: discord.Interaction) -> None:
+        temp = getattr(self.responder.ai_provider, "temperature", 0.0)
+        await interaction.response.send_message(
+            f"🌡️ Current AI Temperature: **`{temp:.2f}`**",
+            ephemeral=True
+        )
+
+    @app_commands.command(
+        name="change_model",
+        description="Change the active AI model.",
+    )
+    @app_commands.describe(model="Select an AI model to use.")
+    @app_commands.choices(
+        model=[
+            app_commands.Choice(name=label, value=value)
+            for label, value in GeminiProvider.list_available_models()
+        ]
+    )
+    async def change_model(
+        self,
+        interaction: discord.Interaction,
+        model: app_commands.Choice[str]
+    ) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=False)
+        self.responder.ai_provider.model_name = model.value
+        await interaction.followup.send(f"AI model changed to **{model.name}** (`{model.value}`).")
+
+    @app_commands.command(
         name="change_gemini_model",
-        description="Change the active Gemini/Gemma model.",
+        description="Change the active Gemini/Gemma model (alias for /change_model).",
     )
     @app_commands.describe(model="Select a Gemini/Gemma model to use.")
     @app_commands.choices(
         model=[
             app_commands.Choice(name=label, value=value)
-            for label, value in GeminiService.list_available_models()
+            for label, value in GeminiProvider.list_available_models()
         ]
     )
     async def change_gemini_model(
@@ -69,9 +115,7 @@ class SettingsCog(commands.Cog, name="Settings"):
         interaction: discord.Interaction,
         model: app_commands.Choice[str]
     ) -> None:
-        await interaction.response.defer(thinking=True, ephemeral=False)
-        self.responder.gemini.model_text = model.value
-        await interaction.followup.send(f"Gemini model changed to **{model.name}** (`{model.value}`).")
+        await self.change_model(interaction, model)
 
     @app_commands.command(
         name="set_history_length",
@@ -87,31 +131,56 @@ class SettingsCog(commands.Cog, name="Settings"):
 
     @app_commands.command(
         name="clear_history",
-        description="Clear conversation history for this server.",
+        description="Clear conversation history and delete temp_history.json for this server.",
     )
     async def clear_history(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
         ctx = GuildContext.from_interaction(interaction)
-        self.responder.history_manager._history[ctx.id] = []
-        await interaction.followup.send("Conversation history cleared.")
+        self.responder.history_manager.clear_history(ctx.id)
+        await interaction.followup.send("🧹 Conversation history and temporary session cache (`temp_history.json`) cleared.")
+
+    @app_commands.command(
+        name="show_history",
+        description="Display recent conversation history stored in temp_history.json.",
+    )
+    async def show_history(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        ctx = GuildContext.from_interaction(interaction)
+        history = self.responder.history_manager.get_latest_history(ctx.id)
+        if not history:
+            await interaction.followup.send("No conversation history stored for this server yet.", ephemeral=True)
+            return
+
+        lines = [f"📜 **Recent Conversation History for {ctx.name} ({len(history)} messages)**:\n"]
+        for item in history[-10:]:
+            role = "🧑 User" if item.get("role") == "user" else "🤖 AI"
+            content = item.get("content", "")
+            if len(content) > 120:
+                content = content[:120] + "..."
+            lines.append(f"**{role}**: {content}")
+
+        msg = "\n".join(lines)
+        if len(msg) > 1900:
+            msg = msg[:1900] + "..."
+        await interaction.followup.send(msg, ephemeral=True)
 
     @app_commands.command(
         name="reset_all",
-        description="Reset history, system prompt, VoiceVox config, and speaker to defaults.",
+        description="Reset history, temp_history.json, system prompt, VoiceVox config, and speaker to defaults.",
     )
     async def reset_all(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
         ctx = GuildContext.from_interaction(interaction)
-        self.responder.history_manager._history[ctx.id] = []
+        self.responder.history_manager.clear_history(ctx.id)
 
         settings = getattr(self.bot, "_settings", None)
         if settings:
-            self.responder.gemini.system_prompt = settings.system_prompt or ""
+            self.responder.ai_provider.system_prompt = settings.system_prompt or ""
             if self.voicevox_service:
                 self.voicevox_service.default_speaker = settings.voicevox_speaker
                 self.voicevox_service.voicevox_config.reset_to_default()
 
-        await interaction.followup.send("All configurations have been reset to default values.")
+        await interaction.followup.send("🔄 All configurations and temporary history have been reset to default values.")
 
     @app_commands.command(name="toggle_mention", description="Toggle whether AI mentions the user in replies.")
     async def toggle_mention(self, interaction: discord.Interaction) -> None:
@@ -138,74 +207,197 @@ class SettingsCog(commands.Cog, name="Settings"):
         await interaction.response.send_message(f"Text backup is now **{status}**.")
 
     @app_commands.command(
+        name="reload",
+        description="Hot-reload one or all Cogs and underlying services without restarting the bot.",
+    )
+    @app_commands.describe(
+        extension="Select Cog to reload, or 'all'",
+        sync_tree="Whether to re-sync slash commands with Discord"
+    )
+    @app_commands.choices(
+        extension=[
+            app_commands.Choice(name="All Cogs & Services", value="all"),
+            app_commands.Choice(name="Chat Cog (cogs.chat_cog)", value="chat_cog"),
+            app_commands.Choice(name="Memory Cog (cogs.memory_cog)", value="memory_cog"),
+            app_commands.Choice(name="Voice Cog (cogs.voice_cog)", value="voice_cog"),
+            app_commands.Choice(name="VoiceVox Cog (cogs.voicevox_cog)", value="voicevox_cog"),
+            app_commands.Choice(name="Settings Cog (cogs.settings_cog)", value="settings_cog"),
+            app_commands.Choice(name="Tools Cog (cogs.tools_cog)", value="tools_cog"),
+        ]
+    )
+    async def reload_command(
+        self,
+        interaction: discord.Interaction,
+        extension: Optional[app_commands.Choice[str]] = None,
+        sync_tree: bool = False
+    ) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        target = extension.value if extension else "all"
+
+        import importlib
+        import sys
+
+        # 1. Reload underlying domain services & utils modules
+        for mod_name in list(sys.modules.keys()):
+            if mod_name.startswith(("services.", "utils.")):
+                try:
+                    importlib.reload(sys.modules[mod_name])
+                except Exception as mod_exc:
+                    logger.warning("Failed to reload %s: %s", mod_name, mod_exc)
+
+        # 2. Update __class__ prototype of live bot service instances
+        from services.memory_service import MemoryService
+        from services.ai_responder import AIResponder
+        from services.voice_playback import VoicePlaybackService
+        if getattr(self.bot, "memory_service", None):
+            self.bot.memory_service.__class__ = MemoryService
+        if getattr(self.bot, "ai_responder", None):
+            self.bot.ai_responder.__class__ = AIResponder
+        if getattr(self.bot, "playback_service", None):
+            self.bot.playback_service.__class__ = VoicePlaybackService
+
+        all_cogs = [
+            "chat_cog",
+            "voice_cog",
+            "voicevox_cog",
+            "memory_cog",
+            "settings_cog",
+            "tools_cog",
+        ]
+        to_reload = all_cogs if target == "all" else [target]
+        reloaded = []
+        errors = []
+
+        for cog_name in to_reload:
+            try:
+                await self.bot.reload_extension(f"cogs.{cog_name}")
+                reloaded.append(cog_name)
+            except Exception as exc:
+                errors.append(f"{cog_name}: {exc}")
+                logger.exception("Failed to reload cog %s", cog_name)
+
+        sync_status = ""
+        if sync_tree:
+            try:
+                settings = getattr(self.bot, "settings", None)
+                if settings and settings.use_guild_sync and settings.default_guild_id:
+                    guild_obj = discord.Object(id=settings.default_guild_id)
+                    self.bot.tree.copy_global_to(guild=guild_obj)
+                    await self.bot.tree.sync(guild=guild_obj)
+                    sync_status = f"\n✨ Slash command tree synced to guild `{settings.default_guild_id}`."
+                else:
+                    await self.bot.tree.sync()
+                    sync_status = "\n✨ Global slash command tree synced."
+            except Exception as exc:
+                sync_status = f"\n⚠️ Failed to sync command tree: {exc}"
+
+        msg = f"🔄 **Hot-Reloaded ({len(reloaded)}/{len(to_reload)})**: `{', '.join(reloaded)}`{sync_status}"
+        if errors:
+            msg += "\n⚠️ **Errors**:\n" + "\n".join(f"- `{e}`" for e in errors)
+
+        await interaction.followup.send(msg, ephemeral=True)
+
+    @app_commands.command(
         name="help",
-        description="List all available commands and their descriptions."
+        description="顯示所有可用斜線指令與完整功能說明（繁體中文清單）。"
     )
     async def help_command(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(
-            title="📖 Discord AI Assistant Bot - Command List",
-            description="All available slash commands grouped by category:",
+            title="📖 Discord AI 智慧助理機器人 - 完整指令清單",
+            description="本伺服器所有可用的斜線指令分類整理如下：",
             color=0x4A90E2
         )
         embed.add_field(
-            name="🤖 AI Chat & Tasks",
+            name="🤖 AI 對話與多模態",
             value=(
-                "• `/q <text>` - Ask the AI any question\n"
-                "• `/ask <text>` - Alias for `/q`\n"
-                "• `/voice <text>` - Ask a question and get TTS voice audio reply\n"
-                "• `/imginfo <image> [text]` - Upload image for AI analysis\n"
-                "• `/fix_grammar <text>` - Correct grammar, spelling, and phrasing"
+                "• `/q <內容>` - 詢問 AI 任何問題（依據需求自動調用工具）\n"
+                "• `/ask <內容>` - `/q` 之別名指令\n"
+                "• `/voice <內容>` - 提問並由 VOICEVOX 生成語音直接回覆\n"
+                "• `/imginfo <圖片> [補充說明]` - 上傳圖片交由 AI Vision 進行多模態視覺分析\n"
+                "• `/fix_grammar <文字>` - 潤飾語法、修正錯別字並提供繁體中文/日文/英文修正建議"
             ),
             inline=False
         )
         embed.add_field(
-            name="🔊 Voice Channel",
+            name="🎵 音樂轉譜、樂理分析與媒體下載",
             value=(
-                "• `/voice_channel_join [channel]` - Bot joins your voice channel\n"
-                "• `/voice_channel_exit` - Bot disconnects from voice channel"
+                "• `/music_to_midi <網址/檔案> [模型等級]` - 將音訊或 YouTube 轉為對齊拍格之 Quantized MIDI\n"
+                "• `/music_analysis <網址/檔案> [側重點]` - 音訊/YouTube 轉譜至 MIDI 並進行 OmniLLM-Muse 樂理分析\n"
+                "• `/youtube_download <網址> [格式] [品質]` - 下載高品質 MP3 音訊 (320k) 或 MP4 影片 (1080p/720p)\n"
+                "• `/midi_analysis <檔案> [分析焦點]` - 上傳 MIDI 分析和弦進行與調性（亦支援對話中「再分析一次」自動載入快取）"
             ),
             inline=False
         )
         embed.add_field(
-            name="🎙️ VOICEVOX TTS Settings",
+            name="🌐 網路檢索、圖片搜尋與近期視覺記憶",
             value=(
-                "• `/change_speaker <id>` - Change VoiceVox speaker ID\n"
-                "• `/reset_speaker` - Reset speaker ID to default\n"
-                "• `/change_speed_scale <speed>` - Adjust speaking speed\n"
-                "• `/change_pitch_scale <pitch>` - Adjust voice pitch\n"
-                "• `/change_intonation_scale <scale>` - Adjust intonation\n"
-                "• `/change_volume_scale <volume>` - Adjust speech volume\n"
-                "• `/change_pause_length_scale <scale>` - Adjust pause duration\n"
-                "• `/show_config` - View current VoiceVox configuration\n"
-                "• `/reset_config` - Reset VoiceVox settings to defaults"
+                "• `/search <查詢詞>` - DuckDuckGo 即時聯網搜尋與重點整理並標註來源\n"
+                "• `/browse <網址> [提問]` - 擷取網頁全文並進行深度閱讀與分析\n"
+                "• `/youtube <網址>` - 擷取演講、訪談影片之逐字稿與章節重點摘要\n"
+                "• `/image_search <關鍵字> [數量]` - 搜尋繪畫人體骨架、角色與構圖參考圖\n"
+                "• `/crawl_images <網址> [上限]` - 爬取網頁中實際嵌入之高解析度圖檔\n"
+                "• `/recall [查詢詞] [key]` - 檢索伺服器歷史工具執行紀錄與完整輸出\n"
+                "• `/tool_artifacts [筆數]` - 瀏覽近期外部工具執行記錄清單\n"
+                "• 💡 **近期圖片記憶**：頻道發送之圖片會自動暫存近期 10 張，可隨時在對話中詢問「剛才那張圖片是什麼」"
             ),
             inline=False
         )
         embed.add_field(
-            name="🧠 Server Memory",
+            name="🛡️ 忽略黑名單管理",
             value=(
-                "• `/memory show` - Display current server memory (memory.md)\n"
-                "• `/memory add <note>` - Add a custom note/fact to server memory\n"
-                "• `/memory clear` - Reset server memory to defaults\n"
-                "• `/memory update` - Consolidate recent conversations into memory\n"
-                "• `/toggle_memory` - Toggle persistent server memory injection"
+                "• `/blacklist add <使用者/ID/名稱關鍵字>` - 新增至忽略名單（不記錄對話、不回覆）\n"
+                "• `/blacklist remove <使用者/ID/關鍵字>` - 從黑名單中移除\n"
+                "• `/blacklist list` - 檢視本伺服器之黑名單成員與關鍵字\n"
+                "• `/blacklist clear` - 清空本伺服器黑名單"
             ),
             inline=False
         )
         embed.add_field(
-            name="⚙️ Bot & Session Configuration",
+            name="🔊 語音頻道與 VOICEVOX TTS 設定",
             value=(
-                "• `/change_gemini_model <model>` - Switch active Gemini/Gemma AI model\n"
-                "• `/change_system_prompt <prompt>` - Change AI persona/system prompt\n"
-                "• `/reset_system_prompt` - Reset persona to default\n"
-                "• `/set_history_length <length>` - Set context history window size\n"
-                "• `/clear_history` - Clear conversation history\n"
-                "• `/reset_all` - Reset history, persona, and VoiceVox configs\n"
-                "• `/toggle_mention` - Toggle user mention in replies\n"
-                "• `/toggle_listen` - Toggle reply to all messages vs mentions only\n"
-                "• `/toggle_backup_audio` - Toggle audio file backup\n"
-                "• `/toggle_backup_text` - Toggle chat text backup\n"
-                "• `/help` - Show this command list"
+                "• `/voice_channel_join [頻道]` - 機器人加入你所在的語音頻道\n"
+                "• `/voice_channel_exit` - 機器人退出語音頻道\n"
+                "• `/change_speaker <編號>` - 更換 VOICEVOX 說話者 ID\n"
+                "• `/reset_speaker` - 重設說話者為預設角色\n"
+                "• `/change_speed_scale <速度>` - 調整說話語速\n"
+                "• `/change_pitch_scale <音調>` - 調整聲音音高\n"
+                "• `/change_intonation_scale <抑揚格>` - 調整聲調抑揚頓挫\n"
+                "• `/change_volume_scale <音量>` - 調整語音音量\n"
+                "• `/show_config` - 查看當前 VOICEVOX 聲音設定\n"
+                "• `/reset_config` - 還原 VOICEVOX 所有設定為預設值"
+            ),
+            inline=False
+        )
+        embed.add_field(
+            name="🧠 伺服器長期記憶 (Server Memory)",
+            value=(
+                "• `/memory show` - 檢視伺服器專屬長期記憶筆記 (memory.md)\n"
+                "• `/memory add <備忘事實>` - 手動新增事項至伺服器長期記憶\n"
+                "• `/memory clear` - 清空並重設長期記憶\n"
+                "• `/memory update` - 立即將近期 10 則對話精簡濃縮進記憶筆記\n"
+                "• `/toggle_memory` - 開啟或關閉長期記憶注入功能"
+            ),
+            inline=False
+        )
+        embed.add_field(
+            name="⚙️ 機器人與工作階段設定",
+            value=(
+                "• `/change_model <模型代號>` - 切換 AI 模型 (別名: `/change_gemini_model`)\n"
+                "• `/change_temperature <溫度值>` - 調整生成隨機度 (0.0 嚴謹事實，1.0 奔放創意)\n"
+                "• `/show_temperature` - 查看當前溫度值\n"
+                "• `/change_system_prompt <人設提示詞>` - 即時修改 AI 角色設定與系統提示詞\n"
+                "• `/reset_system_prompt` - 還原系統提示詞為預設人設檔案\n"
+                "• `/set_history_length <長度>` - 設定短期對話輪數記憶長度\n"
+                "• `/show_history` - 檢視當前伺服器短期記憶 (`temp_history.json`)\n"
+                "• `/clear_history` - 清空對話記錄並刪除 `temp_history.json`\n"
+                "• `/reset_all` - 同步重設短期歷史、角色人設與 VOICEVOX 設定\n"
+                "• `/reload [模組] [同步樹]` - 熱重載 (Hot Reload) 模組並同步斜線指令\n"
+                "• `/toggle_mention` - 切換回覆時是否 @提及使用者\n"
+                "• `/toggle_listen` - 切換監聽模式（回覆所有訊息 vs 僅在被 @提及時回覆）\n"
+                "• `/toggle_emoji_mimic` - 切換 AI 是否根據對話內容自律添加 Emoji 表情\n"
+                "• `/toggle_backup_audio` - 切換語音檔案備份開關\n"
+                "• `/toggle_backup_text` - 切換對話文字備份開關\n"
+                "• `/help` - 顯示本指令清單"
             ),
             inline=False
         )

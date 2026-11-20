@@ -58,6 +58,9 @@ def test_ai_provider_factory():
         async def compact_memory_text(self, current_memory, recent_history_text, guild_name=""):
             return current_memory
 
+        async def analyze_video(self, video_source, prompt="", mime_type="video/mp4", filename=None):
+            return "dummy video analysis"
+
         def list_available_models(self, only_gemini=False, exclude_pro=True):
             return [("Dummy", "dummy-model")]
 

@@ -42,6 +42,24 @@ class BaseAIProvider(ABC):
         """Maximum response length (Discord limit is 2000)."""
         return 1900
 
+    @property
+    def temperature(self) -> float:
+        """Sampling temperature (0.0 to 2.0)."""
+        return getattr(self, "_temperature", 0.0)
+
+    @temperature.setter
+    def temperature(self, value: float) -> None:
+        self._temperature = value
+
+    @property
+    def last_tool_summary(self) -> str:
+        """Concise summary of tools executed during the last ask_with_history call."""
+        return getattr(self, "_last_tool_summary", "")
+
+    @last_tool_summary.setter
+    def last_tool_summary(self, value: str) -> None:
+        self._last_tool_summary = value
+
     @abstractmethod
     async def ask_text(
         self,
@@ -56,9 +74,12 @@ class BaseAIProvider(ABC):
         self,
         history: List[dict],
         user_message: str,
-        server_memory: Optional[str] = None
+        server_memory: Optional[str] = None,
+        tool_registry: Optional[Any] = None,
+        guild_id: int = 0,
+        channel: Optional[Any] = None,
     ) -> str:
-        """Chat-style generation with conversation history and optional server memory."""
+        """Chat-style generation with conversation history, optional server memory, and tool registry."""
         ...
 
     @abstractmethod
@@ -81,7 +102,8 @@ class BaseAIProvider(ABC):
         self,
         current_memory: str,
         recent_history_text: str,
-        guild_name: str = ""
+        guild_name: str = "",
+        max_words: int = 10000
     ) -> str:
         """Compact existing memory.md with recent chat history into concise Markdown."""
         ...
@@ -94,4 +116,14 @@ class BaseAIProvider(ABC):
     ) -> List[Tuple[str, str]]:
         """List available model labels and IDs."""
         ...
+
+    async def analyze_video(
+        self,
+        video_source: Union[str, Path, bytes],
+        prompt: str = "",
+        mime_type: str = "video/mp4",
+        filename: Optional[str] = None,
+    ) -> str:
+        """Analyze a video via direct URL (e.g. YouTube) or local file upload using multimodal models."""
+        raise NotImplementedError(f"Video analysis is not supported by provider '{self.provider_name}'")
 

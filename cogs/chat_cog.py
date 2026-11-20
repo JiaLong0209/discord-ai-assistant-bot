@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from services.ai_responder import AIResponder
+from services.blacklist_service import BlacklistService
 from services.voice_playback import VoicePlaybackService
 from services.memory_service import MemoryService
 from services.message_preprocessor import MessagePreprocessor
@@ -27,6 +28,7 @@ class ChatCog(commands.Cog, name="Chat"):
         responder: AIResponder,
         playback_service: VoicePlaybackService,
         memory_service: Optional[MemoryService] = None,
+        blacklist_service: Optional[BlacklistService] = None,
         listen_all_messages: bool = False,
         mention_user: bool = True
     ) -> None:
@@ -34,6 +36,7 @@ class ChatCog(commands.Cog, name="Chat"):
         self.responder = responder
         self.playback_service = playback_service
         self.memory_service = memory_service
+        self.blacklist_service = blacklist_service
         self.listen_all_messages = listen_all_messages
         self.mention_user = mention_user
 
@@ -43,35 +46,67 @@ class ChatCog(commands.Cog, name="Chat"):
         user_name = message.author.display_name
 
         question = MessagePreprocessor.normalize(message=message)
-        self.responder._log_interaction(message, question)
 
-        # Do not reply to own bot messages
+        # 1. Do not process or reply to own bot messages
         if message.author.id == self.bot.user.id:
             return
 
-        self.responder.history_manager.add_user_message(ctx.id, user_name, question)
+        # 2. Check blacklist: ignore blacklisted IDs, bots, or name keywords
+        if self.blacklist_service and self.blacklist_service.is_blacklisted(
+            ctx.id,
+            user_id=message.author.id,
+            user_name=message.author.name,
+            display_name=message.author.display_name
+        ):
+            logger.debug(
+                "Ignored message from blacklisted user/bot %s (%s) in guild %s",
+                message.author.id, message.author.display_name, ctx.id
+            )
+            return
+
+        # 3. Do not record or reply to other bots unless listen_all_messages is True
+        if message.author.bot and not self.listen_all_messages:
+            return
+
+        # Check and cache image attachments into temp_media_service
+        img_tags = []
+        temp_service = getattr(self.bot, "temp_media_service", None)
+        if temp_service and message.attachments:
+            images = MessagePreprocessor.collect_images(message)
+            for img in images:
+                saved = await temp_service.save_image(
+                    ctx.id,
+                    img,
+                    author=user_name,
+                    channel=getattr(message.channel, "name", "chat"),
+                    message_text=question
+                )
+                if saved:
+                    img_tags.append(f"[Image: {saved['id']} ({saved['filename']})]")
+
+        history_entry = f"{' '.join(img_tags)} {question}".strip() if img_tags else question
+        self.responder.history_manager.add_user_message(ctx.id, user_name, history_entry)
 
         # Check auto memory update counter (every 10 messages)
         if message.guild and self.memory_service and getattr(self.responder, "use_server_memory", True):
             if self.memory_service.on_message_received(ctx.id):
                 asyncio.create_task(self._auto_update_memory(ctx.id, ctx.name))
 
-        # Do not reply to other bots unless listen_all_messages is True
-        if message.author.bot and not self.listen_all_messages:
-            return
-
         # Reply only if mentioned or listening to all messages
         if not (self.listen_all_messages or self.bot.user in message.mentions):
             return
 
-        answer = await self.responder.get_answer(message, question)
-        fake_interaction = InteractionAdapter.from_message(message)
-        await self.playback_service.play_or_reply(
-            interaction=fake_interaction,
-            answer=answer,
-            attach_audio_file=False,
-            mention_user=self.mention_user
-        )
+        async with message.channel.typing():
+            answer = await self.responder.get_answer(message, question)
+            fake_interaction = InteractionAdapter.from_message(message)
+            extra_files = self.responder.get_and_clear_generated_files()
+            await self.playback_service.play_or_reply(
+                interaction=fake_interaction,
+                answer=answer,
+                attach_audio_file=False,
+                mention_user=self.mention_user,
+                extra_files=extra_files,
+            )
 
     async def _auto_update_memory(self, guild_id: int, guild_name: str) -> None:
         """Background task to compact and update server memory without blocking chat."""
@@ -84,7 +119,7 @@ class ChatCog(commands.Cog, name="Chat"):
                 await self.memory_service.consolidate_memory(
                     guild_id=guild_id,
                     guild_name=guild_name,
-                    gemini_service=self.responder.gemini,
+                    ai_provider=self.responder.ai_provider,
                     recent_messages=history
                 )
         except Exception as exc:
@@ -94,11 +129,13 @@ class ChatCog(commands.Cog, name="Chat"):
     async def ask(self, interaction: discord.Interaction, text: str) -> None:
         await interaction.response.defer(thinking=True)
         answer = await self.responder.get_answer(interaction, text)
+        extra_files = self.responder.get_and_clear_generated_files()
         await self.playback_service.play_or_reply(
             interaction=interaction,
             answer=answer,
             attach_audio_file=False,
-            mention_user=self.mention_user
+            mention_user=self.mention_user,
+            extra_files=extra_files,
         )
 
     @app_commands.command(name="ask", description="Ask any question (alias of /q).")
@@ -121,14 +158,14 @@ class ChatCog(commands.Cog, name="Chat"):
             return
 
         image_bytes = await image.read()
-        answer = await self.responder.gemini.describe_image(
+        answer = await self.responder.ai_provider.describe_image(
             image_bytes,
             mime_type=image.content_type,
             text=text
         )
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[:self.responder.gemini.max_len],
+            answer=answer[:self.responder.ai_provider.max_len],
             attach_audio_file=False,
             mention_user=self.mention_user
         )
@@ -139,10 +176,10 @@ class ChatCog(commands.Cog, name="Chat"):
     )
     async def fix_grammar(self, interaction: discord.Interaction, text: str) -> None:
         await interaction.response.defer(thinking=True)
-        answer = await self.responder.gemini.fix_grammar(text)
+        answer = await self.responder.ai_provider.fix_grammar(text)
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[:self.responder.gemini.max_len],
+            answer=answer[:self.responder.ai_provider.max_len],
             attach_audio_file=False,
             mention_user=self.mention_user
         )
@@ -152,11 +189,13 @@ async def setup(bot: commands.Bot) -> None:
     responder = getattr(bot, "ai_responder", None)
     playback = getattr(bot, "playback_service", None)
     memory_service = getattr(bot, "memory_service", None)
+    blacklist_service = getattr(bot, "blacklist_service", None)
     if responder and playback:
         await bot.add_cog(ChatCog(
             bot=bot,
             responder=responder,
             playback_service=playback,
-            memory_service=memory_service
+            memory_service=memory_service,
+            blacklist_service=blacklist_service
         ))
 

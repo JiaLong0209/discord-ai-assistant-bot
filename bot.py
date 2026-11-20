@@ -21,8 +21,30 @@ from services.voicevox import VoiceVoxService
 from services.memory_service import MemoryService
 from services.chat_history import ChatHistoryManager
 from services.backup_service import BackupService
+from services.blacklist_service import BlacklistService
+from services.temp_media_service import TempMediaService
+from services.reaction_trigger_service import ReactionTriggerService
 from services.ai_responder import AIResponder
 from services.voice_playback import VoicePlaybackService
+from services.tools import (
+    ToolRegistry,
+    WebSearchTool,
+    ImageSearchTool,
+    ImageCrawlTool,
+    FetchUrlTool,
+    YouTubeTool,
+    MemoryTool,
+    ToolArtifactRepository,
+    RecallTool,
+    MidiAnalysisTool,
+    MusicToMidiTool,
+    MusicAnalysisTool,
+    InspectImageTool,
+    YouTubeDownloadTool,
+    SendMediaTool,
+    PythonInterpreterTool,
+    VideoAnalysisTool,
+)
 
 
 def configure_logging() -> None:
@@ -61,6 +83,10 @@ class AIBot(commands.Bot):
         # Initialized in main() before extension loading
         self.ai_responder: Optional[AIResponder] = None
         self.playback_service: Optional[VoicePlaybackService] = None
+        self.tool_registry: Optional[ToolRegistry] = None
+        self.artifact_repository: Optional[ToolArtifactRepository] = None
+        self.blacklist_service: Optional[BlacklistService] = None
+        self.temp_media_service: Optional[TempMediaService] = None
 
         # Compatibility aliases for legacy cog access
         self._settings = settings
@@ -75,6 +101,10 @@ class AIBot(commands.Bot):
             "cogs.voicevox_cog",
             "cogs.memory_cog",
             "cogs.settings_cog",
+            "cogs.tools_cog",
+            "cogs.reaction_cog",
+            "cogs.blacklist_cog",
+            "cogs.music_cog",
         ]
         for ext in extensions:
             try:
@@ -100,6 +130,7 @@ async def on_ready_handler(bot: AIBot) -> None:
             in_guild = any(g.id == DEV_GUILD_ID for g in bot.guilds)
             if in_guild:
                 guild_obj = discord.Object(id=DEV_GUILD_ID)
+                bot.tree.copy_global_to(guild=guild_obj)
                 await bot.tree.sync(guild=guild_obj)
                 logger.info("Slash commands synced instantly to test guild %s", DEV_GUILD_ID)
             else:
@@ -124,10 +155,14 @@ async def main() -> None:
 
     # 1. Instantiate AI Provider using Provider Factory (default: 'gemini')
     ai_provider = AIProviderFactory.create(
-        "gemini",
+        settings.ai_provider_name or "gemini",
         api_key=settings.google_api_key,
-        model_text=settings.gemini_model or "gemini-3.1-flash-lite",
+        model_text=settings.ai_model or settings.gemini_model or "gemini-3.1-flash-lite",
         system_prompt=settings.system_prompt,
+        max_len=settings.discord_max_message_len,
+        temperature=settings.ai_temperature,
+        video_model_text=settings.video_analysis_model,
+        max_output_tokens=settings.ai_max_output_tokens,
     )
 
     # 2. Instantiate VoiceVox Service
@@ -140,10 +175,23 @@ async def main() -> None:
     # 3. Instantiate Domain Services
     memory_service = MemoryService(
         base_dir=settings.memory_dir,
-        update_interval=settings.memory_update_interval
+        update_interval=settings.memory_update_interval,
+        max_words=settings.memory_max_words,
+        max_chars=settings.memory_max_chars,
+        enable_rag=settings.enable_memory_rag,
+        embedding_model=settings.embedding_model,
     )
-    history_manager = ChatHistoryManager(latest_n=settings.latest_n_history)
+    history_manager = ChatHistoryManager(
+        latest_n=settings.latest_n_history,
+        storage_dir=settings.memory_dir
+    )
     backup_service = BackupService(base_dir=settings.backup_dir)
+    blacklist_service = BlacklistService(storage_dir=settings.memory_dir)
+    temp_media_service = TempMediaService(
+        base_dir=settings.memory_dir,
+        max_images=settings.max_temp_images,
+    )
+    reaction_trigger_service = ReactionTriggerService(base_dir=settings.memory_dir)
 
     # 4. Construct Bot instance
     bot = AIBot(
@@ -156,31 +204,156 @@ async def main() -> None:
         intents=intents
     )
 
-    # 5. Wire Composite Services
+    # 5. Initialize Tool Registry, Artifact Repository & Tools
+    artifact_repository = ToolArtifactRepository(base_dir=settings.memory_dir)
+    tool_registry = ToolRegistry(artifact_repository=artifact_repository)
+    tool_registry.register(WebSearchTool())
+    image_search_tool = ImageSearchTool(artifact_repository=artifact_repository)
+    tool_registry.register(image_search_tool)
+    tool_registry.register(ImageCrawlTool(artifact_repository=artifact_repository, image_search_tool=image_search_tool))
+    tool_registry.register(FetchUrlTool(artifact_repository=artifact_repository))
+    yt_tool = YouTubeTool(artifact_repository=artifact_repository)
+    tool_registry.register(yt_tool)
+    tool_registry.register(
+        VideoAnalysisTool(
+            ai_provider=ai_provider,
+            artifact_repository=artifact_repository,
+            temp_media_service=temp_media_service,
+            youtube_tool=yt_tool,
+        )
+    )
+    tool_registry.register(MemoryTool(memory_service=memory_service))
+    tool_registry.register(RecallTool(artifact_repository=artifact_repository))
+    midi_analysis_tool = MidiAnalysisTool(
+        api_url=settings.midi_analyzer_api_url,
+        timeout=settings.midi_analyzer_timeout,
+        artifact_repository=artifact_repository,
+        temp_media_service=temp_media_service,
+    )
+    tool_registry.register(midi_analysis_tool)
+
+    music_to_midi_tool = MusicToMidiTool(
+        api_url=settings.audiomidi_api_url,
+        timeout=settings.audiomidi_timeout,
+        artifact_repository=artifact_repository,
+        temp_media_service=temp_media_service,
+    )
+    tool_registry.register(music_to_midi_tool)
+
+    music_analysis_tool = MusicAnalysisTool(
+        music_to_midi_tool=music_to_midi_tool,
+        midi_analysis_tool=midi_analysis_tool,
+        artifact_repository=artifact_repository,
+    )
+    tool_registry.register(music_analysis_tool)
+
+    inspect_image_tool = InspectImageTool(
+        ai_provider=ai_provider,
+        temp_media_service=temp_media_service,
+        artifact_repository=artifact_repository,
+    )
+    tool_registry.register(inspect_image_tool)
+
+    youtube_download_tool = YouTubeDownloadTool(
+        api_url=settings.audiomidi_api_url,
+        timeout=settings.audiomidi_timeout,
+        artifact_repository=artifact_repository,
+    )
+    tool_registry.register(youtube_download_tool)
+
+    send_media_tool = SendMediaTool(temp_media_service=temp_media_service)
+    tool_registry.register(send_media_tool)
+
+    python_interpreter_tool = PythonInterpreterTool(
+        base_dir=settings.memory_dir,
+        temp_media_service=temp_media_service,
+    )
+    tool_registry.register(python_interpreter_tool)
+
+    # 6. Wire Composite Services
     ai_responder = AIResponder(
-        gemini=ai_provider,
+        ai_provider=ai_provider,
         history_manager=history_manager,
         bot=bot,
-        memory_service=memory_service
+        memory_service=memory_service,
+        tool_registry=tool_registry,
+        temp_media_service=temp_media_service,
     )
     playback_service = VoicePlaybackService(
         bot=bot,
         voicevox_service=voicevox_service,
-        backup_service=backup_service
+        backup_service=backup_service,
+        max_len=settings.discord_max_message_len
     )
 
     bot.ai_responder = ai_responder
     bot.playback_service = playback_service
+    bot.tool_registry = tool_registry
+    bot.artifact_repository = artifact_repository
+    bot.temp_media_service = temp_media_service
+    bot.reaction_trigger_service = reaction_trigger_service
+    bot.blacklist_service = blacklist_service
+    bot.ai_provider = ai_provider
+    bot.history_manager = history_manager
+    bot.blacklist_service = blacklist_service
 
     @bot.event
     async def on_ready() -> None:
         await on_ready_handler(bot)
 
-    @bot.command()
-    async def reload(ctx: commands.Context, extension: str) -> None:
-        await bot.reload_extension(f"cogs.{extension}")
-        logging.info(f"ReLoaded {extension} done.")
-        await ctx.send(f"ReLoaded {extension} done.", ephemeral=True)
+    @bot.command(name="reload")
+    async def reload_cmd(ctx: commands.Context, extension: str = "all") -> None:
+        """Hot-reload one or all cogs along with underlying services and utils."""
+        import importlib
+        import sys
+
+        # 1. Reload underlying domain services & utils modules
+        for mod_name in list(sys.modules.keys()):
+            if mod_name.startswith(("services.", "utils.")):
+                try:
+                    importlib.reload(sys.modules[mod_name])
+                except Exception as mod_exc:
+                    logging.warning("Failed to reload %s: %s", mod_name, mod_exc)
+
+        # 2. Update __class__ prototype of live bot service instances
+        from services.memory_service import MemoryService
+        from services.ai_responder import AIResponder
+        from services.voice_playback import VoicePlaybackService
+        if bot.memory_service:
+            bot.memory_service.__class__ = MemoryService
+        if bot.ai_responder:
+            bot.ai_responder.__class__ = AIResponder
+        if bot.playback_service:
+            bot.playback_service.__class__ = VoicePlaybackService
+
+        # 3. Reload cogs
+        all_exts = [
+            "chat_cog",
+            "voice_cog",
+            "voicevox_cog",
+            "memory_cog",
+            "settings_cog",
+            "tools_cog",
+            "reaction_cog",
+            "blacklist_cog",
+            "music_cog",
+        ]
+        target_exts = all_exts if extension.lower() in ("all", "") else [extension]
+        reloaded = []
+        errors = []
+        for ext in target_exts:
+            try:
+                await bot.reload_extension(f"cogs.{ext}")
+                reloaded.append(ext)
+                logging.info("ReLoaded %s done.", ext)
+            except Exception as exc:
+                errors.append(f"{ext}: {exc}")
+                logging.exception("Failed to reload %s", ext)
+
+        result_msg = f"🔄 **Reloaded ({len(reloaded)}/{len(target_exts)})**: `{', '.join(reloaded)}`"
+        if errors:
+            result_msg += "\n⚠️ **Errors**:\n" + "\n".join(f"- `{e}`" for e in errors)
+        await ctx.send(result_msg)
 
     async with bot:
         await bot.load_modular_extensions()

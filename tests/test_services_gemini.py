@@ -47,3 +47,65 @@ def test_convert_history_to_gemini_format_merges_consecutive_roles():
     assert formatted[1]["role"] == "model"
     assert formatted[2]["role"] == "user"
 
+def test_clean_duplicate_translation_strips_chinese_duplication():
+    # User's exact case: Model outputted Chinese in part 1, and repeated under 翻譯： in part 2
+    raw_text = """這部影片的分析重點整理時間軸如下っピ！
+
+*   **00:00 - 00:14**：影片開場與介紹分析對象，松崎國生的《給愛麗絲及其他》。
+*   **00:14 - 00:25**：說明這是一首基於貝多芬《給愛麗絲》的惡搞（Parody）與改編作品。
+
+翻譯：這部影片的分析重點整理時間軸如下嗶！
+
+*   **00:00 - 00:14**：影片開場與介紹分析對象，松崎國生的《給愛麗絲及其他》。
+*   **00:14 - 00:25**：說明這是一首基於貝多芬《給愛麗絲》的惡搞（Parody）與改編作品。"""
+
+    cleaned = GeminiService.clean_duplicate_translation(raw_text)
+    assert "翻譯：" not in cleaned
+    assert "這部影片的分析重點整理時間軸如下嗶！" in cleaned
+    assert cleaned.count("00:00 - 00:14") == 1
+
+def test_clean_duplicate_translation_preserves_bilingual_japanese_and_chinese():
+    # Normal case: Japanese first, then Chinese translation
+    raw_text = """うーん…タコピー、お風呂はちょっと苦手っピ。(´・ω・｀) でも、しずかちゃんが一緒なら、頑張れるかも…っピ！(๑˃̵ᴗ˂̵)
+
+翻譯：嗯…章魚嗶，洗澡有點苦手呢嗶。(´・ω・｀) 但是，如果靜醬一起的話，也許可以努力一下…嗶！(๑˃̵ᴗ˂̵)"""
+
+    cleaned = GeminiService.clean_duplicate_translation(raw_text)
+    assert "うーん…タコピー" in cleaned
+    assert "翻譯：" in cleaned
+    assert "嗯…章魚嗶" in cleaned
+
+def test_extract_clean_text_strips_tool_prefix():
+    mock_resp = MagicMock()
+    mock_resp.candidates = []
+    mock_resp.text = "@jialong0209 [Tool: youtube_analysis args={'url': 'https://www.youtube.com/watch?v=WJWeIcvzxfc'}] -> \n### 影片分析：YOASOBI「アイドル」\n\n這部影片很精彩！"
+    cleaned = GeminiService.extract_clean_text(mock_resp)
+    assert "[Tool:" not in cleaned
+    assert "@jialong0209" not in cleaned
+    assert cleaned.startswith("### 影片分析：YOASOBI「アイドル」")
+
+
+def test_gemini_provider_temperature_initialization_and_clamp():
+    from services.providers.gemini_provider import GeminiProvider
+
+    # 1. Default temperature is 0.0
+    provider = GeminiProvider(api_key="fake-key", model_text="gemini-3.1-flash-lite")
+    assert provider.temperature == 0.0
+
+    # 2. Specific temperature like 0.01
+    provider2 = GeminiProvider(api_key="fake-key", model_text="gemini-3.1-flash-lite", temperature=0.01)
+    assert provider2.temperature == 0.01
+
+    # 3. Setter clamps negative values to 0.0 and excess values to 2.0
+    provider.temperature = -0.5
+    assert provider.temperature == 0.0
+
+    provider.temperature = 3.5
+    assert provider.temperature == 2.0
+
+    provider.temperature = 0.0
+    assert provider.temperature == 0.0
+
+
+
+

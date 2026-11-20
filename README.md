@@ -17,6 +17,9 @@
 - [✨ Key Highlights](#-key-highlights)
 - [💻 Command Reference](#-command-reference)
   - [🤖 AI Chat & Multimodal](#-ai-chat--multimodal)
+  - [🌐 Web Search & Media Analysis Tools](#-web-search--media-analysis-tools)
+  - [🎵 Music Transcription, Analysis & Media Download](#-music-transcription-analysis--media-download)
+  - [🛡️ Blacklist & Ignore Controls](#️-blacklist--ignore-controls)
   - [🔊 Voice Channel & Spoken Replies](#-voice-channel--spoken-replies)
   - [🧠 Persistent Server Memory](#-persistent-server-memory)
   - [🎙️ VOICEVOX TTS Configuration](#️-voicevox-tts-configuration)
@@ -55,6 +58,24 @@
   - Visual understanding via `/imginfo` for image analysis and descriptions.
   - Grammar and tone editor via `/fix_grammar` supporting Japanese, Traditional Chinese, and English.
 
+- 🎬 **Multimodal Video Understanding & Fast Transcript Extraction (`/video_analysis`)**:
+  - Leverages Gemini 3.5 Flash Lite (500 RPD quota) for native multimodal video understanding (visual OCR, UI buttons, actions, and audio cues) with zero local bandwidth consumption.
+  - Supports YouTube URLs, local video files, and Discord video attachments (.mp4, .webm, .mov).
+  - Optional `fast_transcript_only` mode for instantaneous subtitle extraction.
+  - Strict architectural separation: `video_analysis` handles all video understanding (including tutorials discussing music theory), while `music_analysis` is exclusively reserved for pure songs and tracks.
+
+- ⚡ **Real-Time Tool Progression & Anti-429 Progress Bars (`DiscordProgressReporter`)**:
+  - Live Unicode progress bars (`[██████░░░░] 60.0%`) for all external tools (`web_search`, `fetch_url`, `video_analysis`, `image_search`, `crawl_images`, `python_interpreter`, `music_analysis`).
+  - Rate-limited throttled edits (1.0s) preventing Discord HTTP 429 errors.
+  - Seamless support for both standard chat messages and deferred Slash Command interactions.
+
+- 🐍 **Sandboxed Python Interpreter with CJK Font Protection & Data Sourcing**:
+  - 4-layer runtime intercept for Matplotlib preventing missing CJK character tofu blocks (`□□□□`) by enforcing `Noto Sans CJK TC` and `WenQuanYi Zen Hei`.
+  - Mandatory requirement for authoritative data citations and clickable Markdown source URLs.
+
+- 🚀 **High-Token Multi-Tool Synthesis (`max_output_tokens=16384` ~ `65536`)**:
+  - Configurable high-token generation budget within the 250K TPM ceiling, ensuring that parallel multi-tool executions are fully synthesized into comprehensive final responses without truncation.
+
 - 🧱 **SOLID & Modular Codebase**:
   - Decoupled into specialized Cogs (`ChatCog`, `VoiceCog`, `VoiceVoxCog`, `MemoryCog`, `SettingsCog`).
   - Encapsulated Discord context helpers (`GuildContext`) and service prerequisite guards (`require_service`).
@@ -67,9 +88,45 @@
 
 | Command | Arguments | Description |
 | :--- | :--- | :--- |
-| `/q` *(alias: `/ask`)* | `text: str` | Ask the AI any question and receive a context-aware text response. |
+| `/q` *(alias: `/ask`)* | `text: str` | Ask the AI any question and receive a context-aware text response (autonomously calls tools if needed). |
 | `/imginfo` | `image: Attachment`, `[text: str]` | Upload an image for multimodal analysis and optional prompt guidance. |
 | `/fix_grammar` | `text: str` | Check and rewrite text with natural phrasing, grammar correction, and spelling fixes. |
+
+---
+
+### 🌐 Web Search & Media Analysis Tools
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `/search` | `query: str` | Live DuckDuckGo web search with AI-synthesized summary and cited links. |
+| `/browse` | `url: str`, `[prompt: str]` | Fetch and extract readable article text from any URL with custom AI analysis. |
+| `/video_analysis` | `[url]`, `[video_file]`, `[prompt]`, `[fast_transcript_only]` | Multimodal vision & audio video understanding (YouTube or video file upload) with timestamps and optional fast subtitle mode. |
+| `/image_search` | `query: str`, `[limit: int]` | Search real reference images and pose materials directly. |
+| `/crawl_images` | `url: str`, `[max_images: int]`| Crawl high-resolution images embedded directly in a webpage. |
+| `/recall` | `[query: str]`, `[key: str]` | Search past external tool execution outputs and records. |
+| `/tool_artifacts` | `[limit: int]` | List recent tool execution entries and keys. |
+
+---
+
+### 🎵 Music Transcription, Analysis & Media Download
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `/music_to_midi` | `[url]`, `[file]`, `[model_size]` | Transcribe audio files (.mp3, .wav) or YouTube URLs to metric-quantized MIDI files via AudioMIDI Studio. |
+| `/music_analysis` | `[url]`, `[file]`, `[prompt]` | Complete end-to-end pipeline: Audio-to-MIDI transcription + OmniLLM-Muse harmonic & Roman Numeral theory analysis. |
+| `/youtube_download` | `url: str`, `[format]`, `[quality]` | Direct high-quality download of YouTube audio (.mp3, 320k) or video (.mp4, 1080p/720p). |
+| `/midi_analysis` | `[file]`, `[prompt]` | Symbolic music theory analysis of MIDI files (supports 'analysis again' without re-upload). |
+
+---
+
+### 🛡️ Blacklist & Ignore Controls
+
+| Command | Arguments | Description |
+| :--- | :--- | :--- |
+| `/blacklist add` | `target: str` | Add a user ID, mention, bot, or name substring to the ignore blacklist. |
+| `/blacklist remove` | `target: str` | Remove a target from the ignore blacklist. |
+| `/blacklist list` | *None* | View active blacklisted IDs and keywords for this server. |
+| `/blacklist clear` | *None* | Clear the server's blacklist. |
 
 ---
 
@@ -115,7 +172,7 @@
 
 | Command | Arguments | Description |
 | :--- | :--- | :--- |
-| `/change_gemini_model` | `model: Choice` | Dynamically switch the active Gemini/Gemma AI model from a live list. |
+| `/change_model` *(alias: `/change_gemini_model`)* | `model: Choice` | Dynamically switch the active AI model from a live list. |
 | `/change_system_prompt` | `prompt: str` | Change the AI's persona or system instructions in real-time. |
 | `/reset_system_prompt` | *None* | Reset the system prompt back to the file template defined in `.env`. |
 | `/set_history_length` | `length: int (1-50)`| Adjust the rolling conversation context window size. |
@@ -165,19 +222,26 @@ cp .env_template .env
 ```
 
 | Variable | Required | Default | Description |
-| :--- | :---: | :--- | :--- |
+| :--- | :--- | :--- | :--- |
 | `DISCORD_BOT_TOKEN` | **Yes** | — | Bot token from Discord Developer Portal. |
 | `GOOGLE_API_KEY` | **Yes** | — | Google Gemini API key. |
+| `AI_PROVIDER` | Optional | `gemini` | Pluggable AI provider (`gemini`, extensible to `openai`, etc.). |
+| `AI_MODEL` | Optional | `gemini-3.1-flash-lite` | Active model identifier (fallback to `GEMINI_MODEL`). |
 | `GUILD_ID` | Optional | — | Specific guild ID for instant slash command synchronization. |
 | `USE_GUILD_SYNC` | Optional | `false` | Set `true` to immediately sync commands to `GUILD_ID` (instant vs global 1hr propagation). |
-| `GEMINI_MODEL` | Optional | `gemini-3.1-flash-lite` | Active model identifier. |
+| `GEMINI_MODEL` | Optional | `gemini-3.1-flash-lite` | Legacy alias for `AI_MODEL`. |
 | `SYSTEM_PROMPT_DIR` | Optional | `sys_prompts` | Directory containing persona prompt files. |
 | `SYSTEM_PROMPT_FILENAME` | Optional | `takopi.txt` | Prompt file to load on startup (e.g. `takopi.txt`, `kuze_shizuka.txt`). |
 | `VOICEVOX_HOST` | Optional | `http://127.0.0.1:50021` | Base URL of your local or remote VOICEVOX engine. |
 | `VOICEVOX_SPEAKER` | Optional | `1` | Default speaker ID. |
 | `LATEST_N_HISTORY` | Optional | `10` | Context history window length. |
 | `MEMORY_DIR` | Optional | `storage/memory` | Directory where per-server `memory.md` files are stored. |
-| `MEMORY_UPDATE_INTERVAL` | Optional | `10` | Number of messages between automatic memory compactions. |
+| `MEMORY_UPDATE_INTERVAL` | Optional | `20` | Number of messages between automatic memory compactions. |
+| `MEMORY_MAX_WORDS` | Optional | `10000` | Word limit for LLM compaction of `memory.md`. |
+| `MEMORY_MAX_CHARS` | Optional | `200000` | Safety character limit for `memory.md` on disk. |
+| `DISCORD_SAFE_SEND_LEN` | Optional | `1800` | Threshold length before attaching text as a file. |
+| `DISCORD_PREVIEW_LEN` | Optional | `1500` | Preview snippet length when attaching long messages. |
+| `DISCORD_MAX_MESSAGE_LEN` | Optional | `1900` | Hard cap for chat/TTS message generation. |
 | `BACKUP_DIR` | Optional | `storage/backup` | Directory where audio (MP3) and text logs are saved. |
 
 ---

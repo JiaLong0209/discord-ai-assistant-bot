@@ -553,4 +553,122 @@ async def test_gemini_provider_attaches_progress_reporter():
         assert isinstance(executed_args["progress_reporter"], DiscordProgressReporter)
 
 
+@pytest.mark.asyncio
+async def test_music_analysis_tool_semantic_block_non_music():
+    """Verify MusicAnalysisTool uses Gemini semantic decision to block non-music videos."""
+    from services.tools.music_analysis_tool import MusicAnalysisTool
+
+    mock_music_to_midi = MagicMock()
+    mock_midi_analysis = MagicMock()
+    mock_provider = MagicMock()
+    mock_provider.ask_text = AsyncMock(return_value="NO")
+
+    tool = MusicAnalysisTool(
+        music_to_midi_tool=mock_music_to_midi,
+        midi_analysis_tool=mock_midi_analysis,
+        ai_provider=mock_provider,
+    )
+
+    with patch(
+        "services.tools.video_analysis_tool.VideoAnalysisTool.fetch_video_metadata",
+        new=AsyncMock(return_value={"title": "私闖廢棄民宅的浴室！這次真的出現了！", "author_name": "多米多羅Domidolo"}),
+    ):
+        result = await tool.execute(url="https://youtu.be/viS0dBqqq4k")
+
+        assert "⚠️ **[Music Analysis Notice]**" in result
+        assert "私闖廢棄民宅的浴室！這次真的出現了！" in result
+        assert "video_analysis" in result
+        # MusicToMidi should NOT be executed for non-music videos!
+        mock_music_to_midi.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_youtube_tool_supports_large_transcripts_without_truncation():
+    """Verify YouTubeTool does not truncate 40+ minute transcripts at 15,000 chars."""
+    from services.tools.youtube_tool import YouTubeTool
+
+    tool = YouTubeTool()
+    # Generate 50 snippets spanning 45 minutes, with total text > 20,000 characters
+    snippets = []
+    for i in range(50):
+        start_sec = i * 55.0  # spans from 0s to ~45 mins
+        snippets.append({
+            "start": start_sec,
+            "text": f"This is segment number {i} discussing DTM arrangement, synthesizers, and music theory at length. " * 5
+        })
+
+    with patch.object(tool, "fetch_video_metadata", new=AsyncMock(return_value={"title": "40 Min DTM Masterclass", "author_name": "Ayase"})):
+        with patch.object(tool, "_sync_fetch_transcript", return_value=snippets):
+            result = await tool.execute(url="https://www.youtube.com/watch?v=NALdTg5ZN5c")
+
+            assert "*(Transcript truncated" not in result
+            assert "[00:00]" in result
+            assert "[44:55]" in result
+            assert "40 Min DTM Masterclass" in result
+
+
+@pytest.mark.asyncio
+async def test_video_analysis_tool_integrates_subtitles_by_default():
+    """Verify VideoAnalysisTool fetches subtitles by default and passes full transcript to prompt."""
+    from services.tools.video_analysis_tool import VideoAnalysisTool
+
+    mock_provider = MagicMock()
+    mock_provider.analyze_video = AsyncMock(return_value="Detailed multimodal summary covering 00:00 to 41:20.")
+    mock_yt = MagicMock()
+    mock_yt.execute = AsyncMock(return_value="### YouTube Video\n#### Video Transcript:\n[00:00] Intro\n[21:00] Midpoint\n[41:20] Outro")
+
+    tool = VideoAnalysisTool(
+        ai_provider=mock_provider,
+        youtube_tool=mock_yt,
+    )
+
+    with patch.object(tool, "fetch_video_metadata", new=AsyncMock(return_value={"title": "YOASOBI Killer DTM", "author_name": "Ayase"})):
+        res = await tool.execute(url="https://www.youtube.com/watch?v=NALdTg5ZN5c")
+
+        assert "YOASOBI Killer DTM" in res
+        assert "Detailed multimodal summary covering 00:00 to 41:20." in res
+        # Verify youtube_tool was called to get subtitles by default
+        mock_yt.execute.assert_called_once()
+        # Verify prompt sent to Gemini contains the full transcript
+        called_prompt = mock_provider.analyze_video.call_args[1]["prompt"]
+        assert "【影片完整字幕與時間戳記逐字稿 (Full Transcript from 00:00 to End)】" in called_prompt
+        assert "[00:00] Intro" in called_prompt
+        assert "[21:00] Midpoint" in called_prompt
+        assert "[41:20] Outro" in called_prompt
+
+
+@pytest.mark.asyncio
+async def test_ai_responder_prefetches_youtube_metadata():
+    """Verify AIResponder prefetches YouTube title/author and enriches prompt before LLM decision."""
+    from services.ai_responder import AIResponder
+    from services.chat_history import ChatHistoryManager
+
+    mock_provider = MagicMock()
+    mock_provider.ask_with_history = AsyncMock(return_value="This is a vlog by Domidolo.")
+
+    responder = AIResponder(
+        ai_provider=mock_provider,
+        history_manager=ChatHistoryManager(),
+    )
+
+    with patch(
+        "services.tools.video_analysis_tool.VideoAnalysisTool.fetch_video_metadata",
+        new=AsyncMock(return_value={"title": "私闖廢棄民宅的浴室！這次真的出現了！", "author_name": "多米多羅Domidolo"}),
+    ):
+        mock_msg = MagicMock()
+        mock_msg.content = "https://youtu.be/viS0dBqqq4k"
+        mock_msg.reference = None
+        mock_msg.attachments = []
+        mock_msg.mentions = []
+        mock_msg.author.display_name = "yoshitaka"
+
+        await responder.get_answer(mock_msg, add_to_history=False)
+
+        # Verify prompt sent to LLM was enriched with video title
+        called_prompt = mock_provider.ask_with_history.call_args[0][1]
+        assert "yoshitaka: https://youtu.be/viS0dBqqq4k" in called_prompt
+        assert "[YouTube Video Info: Title=\"私闖廢棄民宅的浴室！這次真的出現了！\" | Channel=\"多米多羅Domidolo\"" in called_prompt
+
+
+
 

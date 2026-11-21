@@ -58,11 +58,12 @@
   - Visual understanding via `/imginfo` for image analysis and descriptions.
   - Grammar and tone editor via `/fix_grammar` supporting Japanese, Traditional Chinese, and English.
 
-- 🎬 **Multimodal Video Understanding & Fast Transcript Extraction (`/video_analysis`)**:
+- 🎬 **Multimodal Video Understanding & Default Subtitle Co-Analysis (`/video_analysis`)**:
   - Leverages Gemini 3.5 Flash Lite (500 RPD quota) for native multimodal video understanding (visual OCR, UI buttons, actions, and audio cues) with zero local bandwidth consumption.
+  - **Subtitles Analyzed Together by Default**: Automatically fetches and injects full timestamped transcripts (up to 300,000 characters) across 100% of the video duration (00:00 to the very last second), eliminating half-video truncation and providing granular timeline depth.
   - Supports YouTube URLs, local video files, and Discord video attachments (.mp4, .webm, .mov).
   - Optional `fast_transcript_only` mode for instantaneous subtitle extraction.
-  - Strict architectural separation: `video_analysis` handles all video understanding (including tutorials discussing music theory), while `music_analysis` is exclusively reserved for pure songs and tracks.
+  - **Zero String Pattern Matching & Gemini Semantic Routing**: Pre-enriches video metadata (oEmbed title & channel) so Gemini makes intelligent function calling decisions, preventing vlogs or gameplay videos from ever misrouting to audio-to-MIDI transcription.
 
 - ⚡ **Real-Time Tool Progression & Anti-429 Progress Bars (`DiscordProgressReporter`)**:
   - Live Unicode progress bars (`[██████░░░░] 60.0%`) for all external tools (`web_search`, `fetch_url`, `video_analysis`, `image_search`, `crawl_images`, `python_interpreter`, `music_analysis`).

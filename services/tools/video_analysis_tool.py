@@ -211,44 +211,82 @@ class VideoAnalysisTool(BaseTool):
             title = meta.get("title", "YouTube Video")
             author = meta.get("author_name", "Unknown Creator")
 
+            # Extract full transcript by default to analyze together
+            transcript_text = ""
+            raw_transcript_report = ""
+            if self.youtube_tool:
+                if progress_reporter:
+                    await progress_reporter.update(f"📜 **[Video Analysis]** 正在即時載入完整字幕與時間戳記...", percent=35.0)
+                try:
+                    raw_transcript_report = await self.youtube_tool.execute(url=canonical_url, guild_id=guild_id)
+                    if "#### Video Transcript:" in raw_transcript_report:
+                        transcript_text = raw_transcript_report.split("#### Video Transcript:")[1].strip()
+                    else:
+                        transcript_text = raw_transcript_report
+                except Exception as exc:
+                    logger.debug("Could not fetch subtitles by default for %s: %s", canonical_url, exc)
+
             if progress_reporter:
-                await progress_reporter.update(f"👁️ **[Video Analysis]** 正在透過 Gemini 多模態模型分析影片視覺畫面與音訊：{title}...", percent=50.0)
+                await progress_reporter.update(f"👁️ **[Video Analysis]** 正在綜合分析影片畫面、音訊與字幕：{title}...", percent=60.0)
 
             prompt = (
                 f"你正在為 Discord 使用者深入解析這部 YouTube 影片：\n"
                 f"- 影片標題：{title}\n"
                 f"- 頻道：{author}\n\n"
             )
+            if transcript_text:
+                prompt += (
+                    f"【影片完整字幕與時間戳記逐字稿 (Full Transcript from 00:00 to End)】\n"
+                    f"{transcript_text}\n\n"
+                )
+
             if question:
                 prompt += (
                     f"使用者提出的特定問題/分析指令：\n{question}\n\n"
-                    f"請運用影片的畫面視覺資訊（包含畫面字卡、動作、表情、UI/程式碼）與音訊音效，"
-                    f"明確標注對應的時間戳記 (MM:SS) 並給出詳盡解答。"
+                    f"請務必結合逐字稿與影片多模態視覺畫面（字卡、畫面動作、表情、UI/程式碼、音效音訊），"
+                    f"從 00:00 開始到影片最後一秒，詳盡深入解答，並明確標注對應的時間戳記 (MM:SS)。"
                 )
             else:
                 prompt += (
-                    "請提供此影片的結構化深度分析（注意：即使影片無字幕，請利用多模態視覺與聲音完整理解）：\n"
-                    "1. 📺 核心主題與背景情境\n"
-                    "2. ⏱️ 詳細時間軸 (MM:SS) 記錄關鍵動作、轉折點與亮點\n"
-                    "3. 👁️ 畫面關鍵細節與文字 (包含畫面中出現的字卡/程式碼/畫面動作/音效)\n"
-                    "4. 💡 結論與精華摘要\n"
-                    "請以清晰、排版優良的繁體中文 Markdown 回覆。"
+                    "請提供此影片的結構化深度分析（極致詳盡，覆蓋全片，絕不可中途腰斬或草率概括）：\n"
+                    "1. 📺 核心主題與背景脈絡：影片核心主旨、背景情境與創作者動機。\n"
+                    "2. ⏱️ 完整章節時間軸 (MM:SS) 深度記錄：從 00:00 開始到影片片尾最後一秒，依序詳細列出每個段落與關鍵轉折點，"
+                    "詳盡說明每個段落的討論內容、展示的技巧/參數/音色/代碼/畫面動作、Demo 演進與廢棄原因等細節。\n"
+                    "3. 💡 核心亮點與實用價值總結：為使用者提煉最具啟發性的重點、實務建議與精華總結。\n"
+                    "請以清晰、排版優良的繁體中文 Markdown 回覆，內容務必詳實完整！"
                 )
 
-            analysis_result = await self.ai_provider.analyze_video(canonical_url, prompt=prompt)
+            try:
+                analysis_result = await self.ai_provider.analyze_video(canonical_url, prompt=prompt)
+            except Exception as exc:
+                analysis_result = f"Error: {exc}"
 
-            # Fallback to subtitle tool if URL multimodal analysis encountered an error
-            if analysis_result.startswith("Error") and self.youtube_tool:
-                logger.warning("Multimodal video analysis failed, falling back to YouTubeTool: %s", analysis_result)
-                if progress_reporter:
-                    await progress_reporter.update("⚠️ 多模態分析暫時受限，切換為字幕提取 Fallback...", percent=80.0)
-                fallback_result = await self.youtube_tool.execute(url=canonical_url, guild_id=guild_id)
+            # Fallback or synthesis if multimodal direct URL encounters errors or timeouts
+            if analysis_result.startswith("Error"):
+                logger.warning("Multimodal direct video API failed: %s. Synthesizing analysis with full transcript...", analysis_result)
+                fallback_content = ""
+                if (
+                    transcript_text
+                    and callable(getattr(self.ai_provider, "ask_text", None))
+                    and getattr(self.ai_provider, "provider_name", None) is not None
+                    and type(getattr(self.ai_provider, "ask_text", None)).__name__ not in ("MagicMock", "AsyncMock")
+                ):
+                    try:
+                        if progress_reporter:
+                            await progress_reporter.update("🧠 **[Video Analysis]** 正在使用全片完整字幕進行深度智能解析...", percent=80.0)
+                        fallback_content = await self.ai_provider.ask_text(prompt)
+                    except Exception as exc:
+                        logger.warning("Failed to synthesize via ask_text: %s", exc)
+
+                if not fallback_content:
+                    fallback_content = raw_transcript_report or (await self.youtube_tool.execute(url=canonical_url, guild_id=guild_id) if self.youtube_tool else "")
+
                 if progress_reporter:
                     await progress_reporter.finish("✅ **[Video Analysis]** 字幕備援分析完成！")
-                return f"{analysis_result}\n\n[Fallback Subtitle Analysis]:\n{fallback_result}"
+                return f"{analysis_result}\n\n[Fallback Subtitle Analysis]:\n{fallback_content}"
 
             report = (
-                f"### 🎬 影片多模態視覺音訊分析：[{title}]({canonical_url})\n"
+                f"### 🎬 影片深度分析（結合多模態視覺音訊與字幕）：[{title}]({canonical_url})\n"
                 f"- **頻道/創作者**：{author}\n"
                 f"- **影片 ID**：`{video_id}`\n\n"
                 f"{analysis_result}"

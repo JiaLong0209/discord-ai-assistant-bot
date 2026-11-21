@@ -712,7 +712,10 @@ class GeminiProvider(BaseAIProvider):
             logger.info("Calling Gemini multimodal video analysis using model %s with prompt: %s", target_model, prompt[:80])
             model = genai.GenerativeModel(
                 target_model,
-                generation_config=genai.GenerationConfig(temperature=self._temperature)
+                generation_config=genai.GenerationConfig(
+                    temperature=self._temperature,
+                    max_output_tokens=self._max_output_tokens,
+                )
             )
             response = await asyncio.to_thread(
                 model.generate_content,

@@ -290,6 +290,23 @@ class AIResponder:
             self._log_interaction(source, question, answer)
             return answer
 
+        # Check for YouTube URL in question to enrich context for accurate LLM semantic decision
+        prompt_question = question
+        yt_url = MessagePreprocessor.extract_youtube_url(question)
+        if yt_url:
+            from services.tools.video_analysis_tool import VideoAnalysisTool
+            try:
+                meta = await VideoAnalysisTool.fetch_video_metadata(yt_url)
+                v_title = meta.get("title")
+                v_author = meta.get("author_name")
+                if v_title and v_title != "YouTube Video":
+                    prompt_question = (
+                        f"{question}\n"
+                        f"[YouTube Video Info: Title=\"{v_title}\" | Channel=\"{v_author}\" | URL={yt_url}]"
+                    )
+            except Exception as exc:
+                logger.debug("Failed to prefetch YouTube metadata in ai_responder: %s", exc)
+
         # Check for images (own + reply)
         if isinstance(source, discord.Message):
             images = MessagePreprocessor.collect_images(source)
@@ -311,7 +328,7 @@ class AIResponder:
 
             # → Step2: combine description into new prompt
             image_context = " ".join(f"[Image ({i+1}) description: {d}]" for i, d in enumerate(descriptions))
-            combined_prompt = f"{image_context}\n{user_name}: {question}"
+            combined_prompt = f"{image_context}\n{user_name}: {prompt_question}"
             logging.info(f"combined_prompt: {combined_prompt}")
             answer = await self.ai_provider.ask_with_history(
                 history,
@@ -334,7 +351,7 @@ class AIResponder:
         # Normal text
         answer = await self.ai_provider.ask_with_history(
             history,
-            f"{user_name}: {question}",
+            f"{user_name}: {prompt_question}",
             server_memory=server_memory,
             tool_registry=self.tool_registry,
             guild_id=guild_id,

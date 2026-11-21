@@ -24,7 +24,7 @@ class YouTubeTool(BaseTool):
 
     def __init__(
         self,
-        max_chars: int = 15000,
+        max_chars: int = 300000,
         artifact_repository: Optional[ToolArtifactRepository] = None,
     ) -> None:
         self.max_chars = max_chars

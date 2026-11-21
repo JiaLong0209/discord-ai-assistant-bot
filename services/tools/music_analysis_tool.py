@@ -20,10 +20,12 @@ class MusicAnalysisTool(BaseTool):
         music_to_midi_tool: MusicToMidiTool,
         midi_analysis_tool: MidiAnalysisTool,
         artifact_repository: Optional[Any] = None,
+        ai_provider: Optional[Any] = None,
     ) -> None:
         self.music_to_midi_tool = music_to_midi_tool
         self.midi_analysis_tool = midi_analysis_tool
         self.artifact_repository = artifact_repository
+        self.ai_provider = ai_provider
         self.last_generated_files: List[Tuple[str, bytes]] = []
 
     @property
@@ -69,6 +71,36 @@ class MusicAnalysisTool(BaseTool):
         progress_reporter: Optional[DiscordProgressReporter] = kwargs.get("progress_reporter")
         user_prompt = kwargs.get("user_prompt", "")
         guild_id = kwargs.get("guild_id", 0)
+        url = (kwargs.get("url") or "").strip()
+
+        # Semantic validation: verify if YouTube URL is primarily a musical track suitable for MIDI transcription
+        if url and self.ai_provider and hasattr(self.ai_provider, "ask_text"):
+            try:
+                from .video_analysis_tool import VideoAnalysisTool
+                meta = await VideoAnalysisTool.fetch_video_metadata(url)
+                v_title = meta.get("title", "")
+                v_author = meta.get("author_name", "")
+                if v_title and v_title != "YouTube Video":
+                    check_prompt = (
+                        f"Video Title: {v_title}\n"
+                        f"Channel: {v_author}\n"
+                        f"User Request: {user_prompt}\n\n"
+                        f"Question: Is this YouTube video primarily a musical track, song, or instrumental composition "
+                        f"appropriate for audio-to-MIDI pitch transcription and harmonic chord progression analysis? "
+                        f"Or is it an entertainment video, vlog, commentary, tutorial, gameplay, or non-musical video?\n"
+                        f"Answer ONLY 'YES' if it is a pure musical track/song, or 'NO' if it is a vlog/commentary/gameplay/tutorial."
+                    )
+                    decision = await self.ai_provider.ask_text(check_prompt)
+                    if "NO" in decision.upper():
+                        logger.info("MusicAnalysisTool blocked non-music video '%s' based on Gemini semantic decision: %s", v_title, decision.strip())
+                        return (
+                            f"⚠️ **[Music Analysis Notice]**\n"
+                            f"影片「{v_title}」（頻道：{v_author}）主要為生活、解說、Vlog 或非純音樂內容，"
+                            f"不適用音訊轉譜（Audio-to-MIDI）與和聲理論分析。\n"
+                            f"👉 若要深入分析該影片的內容與完整時間軸，請使用 `video_analysis`！"
+                        )
+            except Exception as exc:
+                logger.debug("Semantic validation failed in MusicAnalysisTool: %s", exc)
 
         # Step 1: Run Audio-to-MIDI Transcription
         transcribe_kwargs = dict(kwargs)

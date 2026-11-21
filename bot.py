@@ -244,6 +244,7 @@ async def main() -> None:
         music_to_midi_tool=music_to_midi_tool,
         midi_analysis_tool=midi_analysis_tool,
         artifact_repository=artifact_repository,
+        ai_provider=ai_provider,
     )
     tool_registry.register(music_analysis_tool)
 

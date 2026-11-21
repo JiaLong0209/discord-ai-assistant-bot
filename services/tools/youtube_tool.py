@@ -51,6 +51,10 @@ class YouTubeTool(BaseTool):
                     "type": "string",
                     "description": "The YouTube video URL (e.g., https://www.youtube.com/watch?v=... or https://youtu.be/...)",
                 },
+                "force_refresh": {
+                    "type": "boolean",
+                    "description": "Set to True to bypass cached transcripts and fetch fresh captions directly from YouTube.",
+                },
             },
             "required": ["url"],
         }
@@ -108,14 +112,20 @@ class YouTubeTool(BaseTool):
             return f"Error: Could not extract a valid YouTube video ID from '{url}'."
 
         guild_id = kwargs.get("guild_id", 0)
+        force_refresh = bool(kwargs.get("force_refresh", False))
         repo = kwargs.get("artifact_repository") or self.artifact_repository
 
         # Check repository cache to avoid duplicate network fetching for the same video
-        if repo and guild_id:
+        if repo and guild_id and not force_refresh:
             cached_entries = repo.search(guild_id, query=video_id, limit=1)
             if cached_entries:
                 cached_art = repo.get(guild_id, cached_entries[0]["key"])
-                if cached_art and cached_art.full_output:
+                if (
+                    cached_art
+                    and cached_art.full_output
+                    and not cached_art.full_output.startswith("Error")
+                    and "truncated at 15,000 characters" not in cached_art.full_output
+                ):
                     logger.info("Reusing cached YouTube artifact for video_id %s (key=%s)", video_id, cached_art.key)
                     return cached_art.full_output
 

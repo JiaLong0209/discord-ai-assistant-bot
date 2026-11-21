@@ -126,6 +126,15 @@ async def test_video_analysis_tool_youtube(tmp_path):
         # Should not call analyze_video again due to cache
         assert mock_provider.analyze_video.call_count == 1
 
+        # Verify force_refresh bypasses cache
+        fresh_res = await tool.execute(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", guild_id=123, force_refresh=True)
+        assert fresh_res == res
+        assert mock_provider.analyze_video.call_count == 2
+
+        # Verify re-analyze keyword bypasses cache
+        re_res = await tool.execute(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", guild_id=123, question="re-analyze please")
+        assert mock_provider.analyze_video.call_count == 3
+
 
 @pytest.mark.asyncio
 async def test_video_analysis_tool_fallback_to_subtitles(tmp_path):

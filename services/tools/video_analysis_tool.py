@@ -66,6 +66,10 @@ class VideoAnalysisTool(BaseTool):
                     "type": "string",
                     "description": "Specific question or instruction for the video (e.g. 'what is written on the board at 02:15?', 'summarize key actions and timestamps').",
                 },
+                "force_refresh": {
+                    "type": "boolean",
+                    "description": "Set to True to bypass cached results and force a fresh deep video analysis (e.g. when user explicitly asks to re-analyze, analyze again, or complains).",
+                },
             },
         }
 
@@ -166,9 +170,28 @@ class VideoAnalysisTool(BaseTool):
         filename: str = (kwargs.get("filename") or "").strip()
         question: str = (kwargs.get("question") or "").strip()
         fast_transcript_only: bool = bool(kwargs.get("fast_transcript_only", False))
+        force_refresh: bool = bool(kwargs.get("force_refresh", False))
         guild_id: int = kwargs.get("guild_id", 0)
         repo = kwargs.get("artifact_repository") or self.artifact_repository
         progress_reporter: Optional[Any] = kwargs.get("progress_reporter")
+
+        reanalyze_keywords = (
+            "re-analyze",
+            "reanalyze",
+            "again",
+            "重新",
+            "再分析",
+            "重跑",
+            "didn't use",
+            "没用工具",
+            "沒用工具",
+            "fuck you",
+            "force",
+            "fresh",
+            "重調用",
+        )
+        if any(k in question.lower() for k in reanalyze_keywords):
+            force_refresh = True
 
         if not url and not filename:
             return "Error: Either 'url' (YouTube link) or 'filename' (video file) must be provided for video analysis."
@@ -179,7 +202,10 @@ class VideoAnalysisTool(BaseTool):
                 await progress_reporter.update("⚡ **[Fast Transcript]** 正在快速提取影片字幕軌...", percent=40.0)
             if self.youtube_tool:
                 logger.info("Fast transcript mode requested for %s", url)
-                res = await self.youtube_tool.execute(url=url, guild_id=guild_id)
+                yt_kwargs = {"url": url, "guild_id": guild_id}
+                if force_refresh:
+                    yt_kwargs["force_refresh"] = True
+                res = await self.youtube_tool.execute(**yt_kwargs)
                 if progress_reporter:
                     await progress_reporter.finish("✅ **[Fast Transcript]** 字幕提取完成！")
                 return res
@@ -193,16 +219,25 @@ class VideoAnalysisTool(BaseTool):
 
             canonical_url = f"https://www.youtube.com/watch?v={video_id}"
 
-            # Check cache if no custom question
-            if repo and guild_id and not question:
+            # Check cache if no custom question and not forcing refresh
+            if repo and guild_id and not question and not force_refresh:
                 cached_entries = repo.search(guild_id, query=video_id, limit=1)
                 if cached_entries:
                     cached_art = repo.get(guild_id, cached_entries[0]["key"])
-                    if cached_art and cached_art.full_output:
-                        logger.info("Reusing cached VideoAnalysis artifact for %s (key=%s)", video_id, cached_art.key)
+                    if (
+                        cached_art
+                        and cached_art.full_output
+                        and not cached_art.full_output.startswith("Error")
+                        and "Deadline Exceeded" not in cached_art.full_output
+                        and "504" not in cached_art.full_output
+                        and "truncated at 15,000 characters" not in cached_art.full_output
+                    ):
+                        logger.info("Reusing valid cached VideoAnalysis artifact for %s (key=%s)", video_id, cached_art.key)
                         if progress_reporter:
                             await progress_reporter.finish("✅ **[Video Analysis]** 已自快取載入分析結果！")
                         return cached_art.full_output
+                    else:
+                        logger.info("Discarding stale or error cache for video_id %s; forcing fresh analysis.", video_id)
 
             if progress_reporter:
                 await progress_reporter.update("🎬 **[Video Analysis]** 正在連線解析 YouTube 詮釋資料...", percent=20.0)
@@ -218,7 +253,10 @@ class VideoAnalysisTool(BaseTool):
                 if progress_reporter:
                     await progress_reporter.update(f"📜 **[Video Analysis]** 正在即時載入完整字幕與時間戳記...", percent=35.0)
                 try:
-                    raw_transcript_report = await self.youtube_tool.execute(url=canonical_url, guild_id=guild_id)
+                    yt_kwargs = {"url": canonical_url, "guild_id": guild_id}
+                    if force_refresh:
+                        yt_kwargs["force_refresh"] = True
+                    raw_transcript_report = await self.youtube_tool.execute(**yt_kwargs)
                     if "#### Video Transcript:" in raw_transcript_report:
                         transcript_text = raw_transcript_report.split("#### Video Transcript:")[1].strip()
                     else:
@@ -298,7 +336,7 @@ class VideoAnalysisTool(BaseTool):
                     "調性架構分析或轉出 MIDI 檔，可直接對我說「分析這首歌的和弦」或使用 `/music_analysis`！"
                 )
 
-            if repo and guild_id:
+            if repo and guild_id and not analysis_result.startswith("Error") and "Deadline Exceeded" not in analysis_result:
                 try:
                     repo.save(
                         guild_id=guild_id,

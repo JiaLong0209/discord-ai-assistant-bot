@@ -307,6 +307,11 @@ class AIResponder:
             except Exception as exc:
                 logger.debug("Failed to prefetch YouTube metadata in ai_responder: %s", exc)
 
+        # Check for user requesting re-analysis or complaining about tool usage
+        reanalyze_triggers = ("didn't use", "没用工具", "沒用工具", "re-analyze", "reanalyze", "again", "重新", "再分析", "fuck you")
+        if any(t in question.lower() for t in reanalyze_triggers):
+            prompt_question = f"{prompt_question}\n[System Instruction: User explicitly demands re-running the tool. You MUST call video_analysis with force_refresh=True. Do NOT make text-only promises or excuses.]"
+
         # Check for images (own + reply)
         if isinstance(source, discord.Message):
             images = MessagePreprocessor.collect_images(source)

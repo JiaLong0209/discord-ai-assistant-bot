@@ -136,9 +136,9 @@ class GeminiProvider(BaseAIProvider):
                 "   新規の未知の URL がメッセージに含まれる場合は fetch_url を、新規の YouTube リンクや動画ファイルが含まれる場合は video_analysis を直ちに呼び出してください。推測や想像で捏造してはいけません。\n"
                 "   ※重要：ユーザーから明示的に「コード進行」「和声」「和音」「楽理」「MIDI変換」「耳コピ」を要求されない限り、日常動画やVlogに対して music_analysis を呼び出してはなりません。動画全体の鑑賞・内容把握には必ず video_analysis を使用してください。\n"
                 "   ※video_analysis の分析結果を回答する際は、ユーザーが既にその動画URLを知っているため、回答末尾に元のYouTube動画リンクや「詳細情報は動画を参照：https://...」などの重複リンクを出力しないでください。\n"
-                "4. 過去の記録・キャッシュの再利用（重複取得の絶対禁止）：\n"
-                "   すでに直前の会話履歴、またはプロンプト内の【最近の外部ツール実行記録】に存在する URL、動画、検索内容について追加の質問（例：「さっきの動画のタイムラインを全部教えて」「もっと詳しく」「さっきの件」等）をされた場合、絶対に外部から再度同じ fetch_url や video_analysis を重複して呼び出してはいけません。\n"
-                "   すでに context にある情報から直接回答するか、保存された過去の完全なデータが必要な場合は `recall_tool_result(query=..., key=...)` を呼び出して過去の記録を取得してください。\n"
+                "4. 過去の記録・キャッシュの再利用と再分析（Re-analysis Protocol）：\n"
+                "   ユーザーが「もう一度」「再分析」「ツールを使って」「重新分析」「re-analyze」「again」「didn't use the tool」と明示的に再実行を要求した場合、またはユーザーが動画URLを再度送信してきた場合は、絶対にテキストだけで「今から呼び出します」と言い訳して終わらせず、直ちに `video_analysis` ツール（force_refresh=True）を実際に呼び出してください。\n"
+                "   ユーザーからの明示的な再実行要求がない場合のみ、過去の記録や `recall_tool_result` を利用してください。\n"
                 "5. 画像・ポーズ資料の直接検索（Proactive Image Search）：\n"
                 "   ユーザーが画像、写真、イラスト、ポーズの参考資料（pose refs）、作品例などを求めた場合、単にサイト名やトップページのURLを紹介して終わるのではなく、直ちに `image_search`（または特定URLからの `crawl_images`）を呼び出して直接の画像URLを取得・提示してください。[url](url) 形式ではなく直接の画像URLを独立した行に出力してください。\n"
                 "   ※絶対禁止：画像URLの捏造・ハルシネーション（Fake Image URLs）：\n"
@@ -433,6 +433,9 @@ class GeminiProvider(BaseAIProvider):
                     logger.info("De-duplicating concurrent video_analysis and music_analysis on video %s: prioritizing video_analysis.", v_url)
                     function_calls = [fc for fc in function_calls if fc.name != "music_analysis"]
 
+            reanalyze_triggers = ("re-analyze", "reanalyze", "again", "重新", "再分析", "重跑", "didn't use", "没用工具", "沒用工具", "fuck you", "force", "fresh", "重調用")
+            user_wants_reanalysis = any(t in user_message.lower() for t in reanalyze_triggers)
+
             logger.info("Gemini invoked %d tool call(s) in round %d", len(function_calls), rounds)
             response_parts = []
             for fc in function_calls:
@@ -440,6 +443,8 @@ class GeminiProvider(BaseAIProvider):
                 fc_args = dict(fc.args) if hasattr(fc, "args") else {}
                 if guild_id and "guild_id" not in fc_args:
                     fc_args["guild_id"] = guild_id
+                if user_wants_reanalysis and fc_name in ("video_analysis", "youtube_analysis"):
+                    fc_args["force_refresh"] = True
 
                 # Attach dynamic Discord progress reporter for long-running tools
                 long_running_tools = {

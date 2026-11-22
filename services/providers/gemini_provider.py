@@ -145,8 +145,10 @@ class GeminiProvider(BaseAIProvider):
                 "   絶対に想像や推測で存在しない偽の画像URL（例: i.pinimg.com/... やランダムなハッシュ文字列）を自分で捏造して出力してはなりません！必ずツール（image_search / crawl_images）の実行結果から得られた実際の画像URLのみを提示してください。ツールで画像が見つからない場合は、正直に状況を説明するか、より適切なキーワードで再度 image_search を実行してください。\n"
                 "6. 参考ソース・SNSリンクの必須付与（Always Include Source Links）：\n"
                 "   web_search 等で取得した情報について回答する際は、必ず情報の出所（Instagram, X, 公式サイト, ニュース記事等のURL）を回答文の末尾または該当箇所に必ず明記してください。ユーザーに「リンクをちょうだい」と再要求させてはいけません。\n"
-                "7. ツール使用時の詳細・網羅的回答（Comprehensive Details & No Length Limits）：\n"
-                "   ツール実行時や事実解説時は文字数制限（200文字制限等）を完全に無視し、マークダウンの見出し、箇条書き、詳細な解説、タイムライン、関連リンクを含めてできる限り詳しく網羅的に回答してください。\n"
+                "7. ツール分析結果の完全保持・ゼロ圧縮・主動深層拡張（Full Fidelity, Zero-Compression & Proactive Expansion）：\n"
+                "   ツール（video_analysis, youtube_analysis, music_analysis, midi_analysis, fetch_url 等）を実行して得られた分析レポートやタイムラインは、"
+                "絶対に要約・圧縮・省略・短縮してはなりません！最終回答の情報量・詳細度・記述の長さは、ツールの元出力と同等以上（元の分析より絶対に小さく/短くしないこと）でなければなりません。"
+                "タイムラインの全項目（すべての MM:SS）、各章の論点・解説、すべての具体例を100%完全にすべて出力し、さらに各項目の背後にある理論、音響的・楽理的メカニズム、DAW（Cubase/Logic/FL Studio等）での具体的な再現・実践手法、クリエイターへの応用アドバイスを【積極的に深掘り・拡張・補足（Proactively Expand & Elaborate）】して詳しく解説してください。文字数制限は完全に無視してください。\n"
                 "8. ツール結果の反映と言語ルール：\n"
                 "   ツールから得られた客観的事実をしっかりと踏まえ、指定されたキャラクター設定を守り、純粋なマークダウンで直接回答してください。[Tool: ...] などの内部ログや前綴は回答テキストに一切出力しないでください。\n"
                 "9. ファイル送信・添付・ダウンロードプロトコル（File Attachment Protocol via send_media）：\n"
@@ -547,14 +549,17 @@ class GeminiProvider(BaseAIProvider):
 
             gemini_history.append(content)
             parts_to_send = list(response_parts)
-            if len(function_calls) > 1:
+            if function_calls:
                 tool_names_str = ", ".join(fc.name for fc in function_calls)
                 parts_to_send.append({
                     "text": (
-                        f"【多重ツール統合要約指示 (Multi-Tool Synthesis Protocol)】\n"
-                        f"今回、複数のツール（{tool_names_str}）が同時に実行されました。\n"
-                        f"それぞれのツールから得られたすべての情報・分析結果・詳細データを一切省略せず、"
-                        f"すべて統合して包括的で充実した最終回答を作成してください。"
+                        f"【ツール分析結果・完全保持＆主動深層擴充プロトコル (Full Fidelity & Proactive Expansion Protocol)】\n"
+                        f"今回実行されたツール（{tool_names_str}）から得られた分析レポート・タイムライン・詳細解説は、\n"
+                        f"【絶対に要約・圧縮・省略・短縮してはなりません！】\n"
+                        f"あなたの最終回答の情報量・詳細度・記述の長さは、ツールの元出力と同等、あるいはそれを大幅に上回る充実したもの（元の分析より絶対に小さく/短くしないこと）にしてください。\n"
+                        f"1. タイムライン（すべての MM:SS）、各章の論点、具体的な技術名・パラメータ・楽譜分析・引用・解説を 100% 完全にすべて出力に含めてください。\n"
+                        f"2. その上で、各項目に対して背景理論、音響的・楽理的メカニズム、DAW（Cubase/Logic/FL Studio等）での具体的な再現・実践手法、クリエイターへの応用アドバイスを【積極的に深掘り・拡張・補足（Proactively Expand & Elaborate）】してください。\n"
+                        f"編集してよいのは「冒頭のキャラクター挨拶・呼びかけ」「キャラクターの口調」「末尾の締めくくりや感想」の付加のみです。"
                     )
                 })
 

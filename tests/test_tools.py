@@ -2003,6 +2003,96 @@ def test_gemini_provider_video_music_tool_deduplication():
     assert filtered[0].name == "video_analysis"
 
 
+@pytest.mark.asyncio
+async def test_video_analysis_and_youtube_critical_directives():
+    from services.tools.video_analysis_tool import VideoAnalysisTool
+    from services.tools.youtube_tool import YouTubeTool
+
+    # 1. VideoAnalysisTool directive check
+    mock_ai = MagicMock()
+    mock_ai.analyze_video = AsyncMock(return_value="Detailed multitrack analysis")
+    v_tool = VideoAnalysisTool(ai_provider=mock_ai)
+
+    with patch.object(v_tool, "fetch_video_metadata", new=AsyncMock(return_value={"title": "Song Analysis", "author_name": "Composer"})):
+        v_res = await v_tool.execute(url="https://youtu.be/abcdef12345")
+        assert "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, AND proactively EXPAND and ELABORATE upon it!" in v_res
+        assert "NEVER smaller or shorter than this report!" in v_res
+
+    # 2. YouTubeTool directive check
+    yt_tool = YouTubeTool()
+    with patch.object(yt_tool, "fetch_video_metadata", new=AsyncMock(return_value={"title": "YT Video", "author_name": "YT Creator"})), \
+         patch.object(yt_tool, "_sync_fetch_transcript", return_value=[{"start": 0.0, "text": "Hello world"}]):
+        yt_res = await yt_tool.execute(url="https://youtu.be/abcdef12345")
+        assert "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report and timestamps in your response, AND proactively EXPAND and ELABORATE upon it!" in yt_res
+        assert "NEVER smaller or shorter than this report!" in yt_res
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_single_tool_synthesis_protocol():
+    from services.providers.gemini_provider import GeminiProvider
+
+    provider = GeminiProvider(api_key="fake_key")
+
+    mock_model = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "Expanded final synthesis report"
+    mock_response.usage_metadata = MagicMock(prompt_token_count=100, candidates_token_count=200, total_token_count=300)
+
+    # Round 1 returns function call, Round 2 returns text
+    fc = MagicMock()
+    fc.name = "video_analysis"
+    fc.args = {"url": "https://youtu.be/abc"}
+
+    round1_resp = MagicMock()
+    round1_part = MagicMock()
+    round1_part.function_call = fc
+    round1_content = MagicMock()
+    round1_content.parts = [round1_part]
+    round1_candidate = MagicMock()
+    round1_candidate.content = round1_content
+    round1_resp.candidates = [round1_candidate]
+    round1_resp.usage_metadata = MagicMock(prompt_token_count=50, candidates_token_count=20, total_token_count=70)
+
+    round2_resp = MagicMock()
+    round2_candidate = MagicMock()
+    round2_candidate.content = MagicMock()
+    round2_candidate.content.parts = []
+    round2_resp.candidates = [round2_candidate]
+    round2_resp.text = "Detailed synthesis"
+    round2_resp.usage_metadata = MagicMock(prompt_token_count=150, candidates_token_count=300, total_token_count=450)
+
+    mock_model.generate_content.side_effect = [round1_resp, round2_resp]
+
+    with patch.object(provider, "_get_model", return_value=mock_model):
+        mock_registry = MagicMock()
+        mock_registry.execute = AsyncMock(return_value="Multimodal video analysis output with timestamps 00:00 to 10:00")
+        mock_tool_spec = MagicMock()
+        mock_tool_spec.name = "video_analysis"
+        mock_registry.get_tools_spec.return_value = [mock_tool_spec]
+
+        ans = await provider.ask_with_history(
+            history=[],
+            user_message="Analyze this video",
+            tool_registry=mock_registry,
+        )
+
+        assert ans == "Detailed synthesis"
+        assert mock_model.generate_content.call_count == 2
+
+        # Verify Round 2 prompt contains the single-tool Full Fidelity & Proactive Expansion Protocol
+        round2_call_args = mock_model.generate_content.call_args_list[1][0][0]
+        # Inspect contents passed to generate_content in round 2
+        last_turn = round2_call_args[-1]
+        user_parts = getattr(last_turn, "parts", [])
+        protocol_found = any(
+            "【ツール分析結果・完全保持＆主動深層擴充プロトコル (Full Fidelity & Proactive Expansion Protocol)】" in getattr(p, "text", "")
+            or "【ツール分析結果・完全保持＆主動深層擴充プロトコル (Full Fidelity & Proactive Expansion Protocol)】" in str(p)
+            for p in user_parts
+        )
+        assert protocol_found, "Protocol instruction must be present in round 2 generation for single tool execution"
+
+
+
 
 
 

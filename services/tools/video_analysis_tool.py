@@ -319,11 +319,28 @@ class VideoAnalysisTool(BaseTool):
                 if not fallback_content:
                     fallback_content = raw_transcript_report or (await self.youtube_tool.execute(url=canonical_url, guild_id=guild_id) if self.youtube_tool else "")
 
+                directive = (
+                    "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, "
+                    "AND proactively EXPAND and ELABORATE upon it! "
+                    "DO NOT summarize, condense, or omit any sections, timestamps (MM:SS), background info, chapters, technical breakdowns, or quotes! "
+                    "Your final response MUST be AT LEAST as comprehensive, structured, and detailed as this original report, and NEVER smaller or shorter than this report! "
+                    "Proactively add deeper musical/technical explanations, acoustic theory, DAW production tips, and creative applications for each section. "
+                    "You may ONLY adapt the introductory greeting, tone/persona, and closing remarks. -->\n\n"
+                )
                 if progress_reporter:
                     await progress_reporter.finish("✅ **[Video Analysis]** 字幕備援分析完成！")
-                return f"{analysis_result}\n\n[Fallback Subtitle Analysis]:\n{fallback_content}"
+                return f"{directive}{analysis_result}\n\n[Fallback Subtitle Analysis]:\n{fallback_content}"
 
+            directive = (
+                "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, "
+                "AND proactively EXPAND and ELABORATE upon it! "
+                "DO NOT summarize, condense, or omit any sections, timestamps (MM:SS), background info, chapters, technical breakdowns, or quotes! "
+                "Your final response MUST be AT LEAST as comprehensive, structured, and detailed as this original report, and NEVER smaller or shorter than this report! "
+                "Proactively add deeper musical/technical explanations, acoustic theory, DAW production tips, and creative applications for each section. "
+                "You may ONLY adapt the introductory greeting, tone/persona, and closing remarks. -->\n\n"
+            )
             report = (
+                f"{directive}"
                 f"### 🎬 影片深度分析（結合多模態視覺音訊與字幕）：[{title}]({canonical_url})\n"
                 f"- **頻道/創作者**：{author}\n"
                 f"- **影片 ID**：`{video_id}`\n\n"
@@ -396,7 +413,16 @@ class VideoAnalysisTool(BaseTool):
         if progress_reporter:
             await progress_reporter.finish("✅ **[Video Analysis]** 影片多模態分析完成！")
 
+        directive = (
+            "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, "
+            "AND proactively EXPAND and ELABORATE upon it! "
+            "DO NOT summarize, condense, or omit any sections, timestamps (MM:SS), background info, chapters, technical breakdowns, or quotes! "
+            "Your final response MUST be AT LEAST as comprehensive, structured, and detailed as this original report, and NEVER smaller or shorter than this report! "
+            "Proactively add deeper musical/technical explanations, acoustic theory, DAW production tips, and creative applications for each section. "
+            "You may ONLY adapt the introductory greeting, tone/persona, and closing remarks. -->\n\n"
+        )
         report = (
+            f"{directive}"
             f"### 📹 影片檔案多模態分析：`{filename}`\n\n"
             f"{analysis_result}"
         )

@@ -225,6 +225,14 @@ class GeminiProvider(BaseAIProvider):
         # 1. Strip tool prefix e.g. @user [Tool: crawl_images ...] ->
         text = re.sub(r"^(?:@\S+\s*)?\[Tool:[\s\S]*?\](?:\s*->\s*)?", "", text).strip()
 
+        # 1b. Strip any leaked HTML critical directives or echoed system-prompt rules
+        text = re.sub(r"<!--\s*\[CRITICAL INSTRUCTION FOR AI\][\s\S]*?-->\s*", "", text, flags=re.IGNORECASE).strip()
+        text = re.sub(
+            r"^(?:分析本体は一切削らず[^\n]*?(?:回答すること|出力すること)[！!]?\s*(?:---\s*)?)+",
+            "",
+            text,
+        ).strip()
+
         # 2. Strip raw tool dump headers e.g. ### Crawled Images from: ...\n1. https://...
         text = re.sub(
             r"^### (?:Crawled Images|Tool Result|YouTube Analysis|Web Search Results)[^\n]*\n(?:\s*(?:-|\d+\.)\s+[^\n]*\n)*\s*",

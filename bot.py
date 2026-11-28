@@ -7,9 +7,17 @@ registers modular cogs, and starts the bot.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import sys
+import tempfile
 from typing import Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 import discord
 from discord.ext import commands
@@ -149,9 +157,39 @@ async def on_ready_handler(bot: AIBot) -> None:
         print(f"\t{cmd}")
 
 
+def acquire_instance_lock(token: str):
+    """Acquire an OS-level exclusive lock per bot token to prevent duplicate instances."""
+    if fcntl is None or not token:
+        return None
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+    lock_path = os.path.join(tempfile.gettempdir(), f"discord_ai_bot_{token_hash}.lock")
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_file.seek(0)
+        existing_pid = lock_file.read().strip() or "unknown"
+        lock_file.close()
+        logging.error(
+            "Duplicate bot instance detected for this token (already running PID=%s, lock=%s). "
+            "Exiting to prevent duplicate responses and double token usage.",
+            existing_pid,
+            lock_path,
+        )
+        sys.exit(1)
+
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(str(os.getpid()))
+    lock_file.flush()
+    logging.info("Acquired single-instance lock: %s (PID=%d)", lock_path, os.getpid())
+    return lock_file
+
+
 async def main() -> None:
     configure_logging()
     settings = get_settings()
+    lock_file = acquire_instance_lock(settings.discord_bot_token)
 
     # 1. Instantiate AI Provider using Provider Factory (default: 'gemini')
     ai_provider = AIProviderFactory.create(
@@ -356,9 +394,16 @@ async def main() -> None:
             result_msg += "\n⚠️ **Errors**:\n" + "\n".join(f"- `{e}`" for e in errors)
         await ctx.send(result_msg)
 
-    async with bot:
-        await bot.load_modular_extensions()
-        await bot.start(settings.discord_bot_token)
+    try:
+        async with bot:
+            await bot.load_modular_extensions()
+            await bot.start(settings.discord_bot_token)
+    finally:
+        if lock_file is not None:
+            try:
+                lock_file.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -107,5 +107,41 @@ def test_gemini_provider_temperature_initialization_and_clamp():
     assert provider.temperature == 0.0
 
 
+def test_clean_markdown_strips_leaked_prompt_directives():
+    from services.providers.gemini_provider import GeminiProvider
+
+    leaked = (
+        "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% -->\n\n"
+        "分析本体は一切削らず、元の分析以上の圧倒的な充実度で回答すること！\n---\n"
+        "よしたか、動画の分析結果をまとめたっピ！"
+    )
+    cleaned = GeminiProvider.clean_markdown_and_links(leaked)
+    assert "CRITICAL INSTRUCTION" not in cleaned
+    assert "分析本体は一切削らず" not in cleaned
+    assert cleaned.startswith("よしたか、動画の分析結果をまとめたっピ！")
+
+
+def test_acquire_instance_lock_prevents_duplicate():
+    import bot as bot_module
+
+    token_a = "unit-test-token-alpha-12345"
+    token_b = "unit-test-token-beta-67890"
+    lock_a = bot_module.acquire_instance_lock(token_a)
+    try:
+        # Different token should succeed
+        lock_b = bot_module.acquire_instance_lock(token_b)
+        assert lock_b is not None
+        lock_b.close()
+
+        # Same token while held should exit with SystemExit(1)
+        with pytest.raises(SystemExit) as exc_info:
+            bot_module.acquire_instance_lock(token_a)
+        assert exc_info.value.code == 1
+    finally:
+        if lock_a is not None:
+            lock_a.close()
+
+
+
 
 

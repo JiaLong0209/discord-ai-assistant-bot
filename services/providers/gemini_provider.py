@@ -735,11 +735,26 @@ class GeminiProvider(BaseAIProvider):
                     max_output_tokens=self._max_output_tokens,
                 )
             )
-            response = await asyncio.to_thread(
-                model.generate_content,
-                parts,
-                request_options={"timeout": 180.0}
-            )
+            response = None
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    response = await asyncio.to_thread(
+                        model.generate_content,
+                        parts,
+                        request_options={"timeout": 360.0}
+                    )
+                    break
+                except Exception as gen_exc:
+                    last_exc = gen_exc
+                    err_str = str(gen_exc)
+                    if attempt == 0 and ("504" in err_str or "Deadline" in err_str or "timeout" in err_str.lower()):
+                        logger.warning("Video analysis attempt 1 timed out (%s); retrying once...", gen_exc)
+                        await asyncio.sleep(2.0)
+                        continue
+                    raise
+            if response is None and last_exc is not None:
+                raise last_exc
             self.log_response_info(response)
             return self.extract_clean_text(response) or "No response generated from video analysis."
 

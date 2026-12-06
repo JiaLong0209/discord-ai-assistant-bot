@@ -246,7 +246,7 @@ class VideoAnalysisTool(BaseTool):
             title = meta.get("title", "YouTube Video")
             author = meta.get("author_name", "Unknown Creator")
 
-            # Extract full transcript by default to analyze together
+            # Extract full transcript by default to analyze together (capped at 15s to fail fast on IP blocks)
             transcript_text = ""
             raw_transcript_report = ""
             if self.youtube_tool:
@@ -256,11 +256,20 @@ class VideoAnalysisTool(BaseTool):
                     yt_kwargs = {"url": canonical_url, "guild_id": guild_id}
                     if force_refresh:
                         yt_kwargs["force_refresh"] = True
-                    raw_transcript_report = await self.youtube_tool.execute(**yt_kwargs)
+                    raw_transcript_report = await asyncio.wait_for(
+                        self.youtube_tool.execute(**yt_kwargs),
+                        timeout=18.0,
+                    )
                     if "#### Video Transcript:" in raw_transcript_report:
                         transcript_text = raw_transcript_report.split("#### Video Transcript:")[1].strip()
-                    else:
+                    elif (
+                        raw_transcript_report
+                        and not raw_transcript_report.startswith("Error")
+                        and "**Transcript Status**:" not in raw_transcript_report
+                    ):
                         transcript_text = raw_transcript_report
+                except asyncio.TimeoutError:
+                    logger.warning("Subtitle prefetch timed out (18s) for %s; proceeding with multimodal-only analysis.", canonical_url)
                 except Exception as exc:
                     logger.debug("Could not fetch subtitles by default for %s: %s", canonical_url, exc)
 

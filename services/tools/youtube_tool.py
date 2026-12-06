@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import urllib.parse
@@ -92,8 +93,18 @@ class YouTubeTool(BaseTool):
         return metadata
 
     def _sync_fetch_transcript(self, video_id: str) -> List[Any]:
-        """Fetch transcript synchronously with language fallbacks."""
-        api = YouTubeTranscriptApi()
+        """Fetch transcript synchronously with language fallbacks and optional proxy."""
+        proxy_url = os.getenv("YOUTUBE_PROXY_URL", "").strip()
+        if proxy_url:
+            try:
+                from youtube_transcript_api.proxies import GenericProxyConfig
+                api = YouTubeTranscriptApi(
+                    proxy_config=GenericProxyConfig(http_url=proxy_url, https_url=proxy_url)
+                )
+            except Exception:
+                api = YouTubeTranscriptApi()
+        else:
+            api = YouTubeTranscriptApi()
         transcript_list = api.list(video_id)
         try:
             # First try preferred languages
@@ -137,9 +148,21 @@ class YouTubeTool(BaseTool):
         title = metadata.get("title", "YouTube Video")
         author = metadata.get("author_name", "Unknown Creator")
 
-        # 2. Fetch transcript
+        # 2. Fetch transcript with strict timeout to avoid hanging on YouTube IP blocks
         try:
-            snippets = await asyncio.to_thread(self._sync_fetch_transcript, video_id)
+            snippets = await asyncio.wait_for(
+                asyncio.to_thread(self._sync_fetch_transcript, video_id),
+                timeout=15.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Transcript fetch timed out (15s) for %s (likely IP blocked or throttled).", video_id)
+            return (
+                f"### YouTube Video: [{title}]({canonical_url})\n"
+                f"- **Channel**: {author}\n"
+                f"- **Video ID**: `{video_id}`\n"
+                f"- **Transcript Status**: Timed out while fetching subtitles (YouTube may be throttling/blocking this IP).\n"
+                f"- **Notice**: Please answer or discuss based on the video title and context."
+            )
         except Exception as exc:
             logger.warning("Could not fetch transcript for %s: %s", video_id, exc)
             return (

@@ -90,7 +90,7 @@ class ToolsCog(commands.Cog, name="Tools"):
 
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[: self.responder.ai_provider.max_len],
+            answer=answer,
             attach_audio_file=False,
             mention_user=True
         )
@@ -154,7 +154,7 @@ class ToolsCog(commands.Cog, name="Tools"):
 
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[: self.responder.ai_provider.max_len],
+            answer=answer,
             attach_audio_file=False,
             mention_user=True
         )
@@ -241,7 +241,7 @@ class ToolsCog(commands.Cog, name="Tools"):
 
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=analysis_report[: self.responder.ai_provider.max_len],
+            answer=analysis_report,
             attach_audio_file=False,
             mention_user=True
         )
@@ -332,9 +332,10 @@ class ToolsCog(commands.Cog, name="Tools"):
 
         guild_id = interaction.guild_id if interaction.guild else 0
         result = await recall_tool.execute(query=query, key=key, guild_id=guild_id)
-        if len(result) > 1900:
-            result = result[:1900] + "\n\n*(Content truncated)*"
-        await interaction.followup.send(result, ephemeral=True)
+        result = VoicePlaybackService.strip_internal_directives(result)
+        chunks = VoicePlaybackService.split_content(result, max_chunk_len=1900)
+        for chunk in chunks:
+            await interaction.followup.send(chunk, ephemeral=True)
 
     @app_commands.command(
         name="tool_artifacts",

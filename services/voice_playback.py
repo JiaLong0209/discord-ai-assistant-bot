@@ -38,6 +38,18 @@ class VoicePlaybackService:
         self.max_len = max_len
 
     @staticmethod
+    def strip_internal_directives(text: str) -> str:
+        """Strip internal AI-only HTML directive comments before displaying to Discord users."""
+        if not text:
+            return ""
+        return re.sub(
+            r"<!--\s*\[CRITICAL INSTRUCTION FOR AI\][\s\S]*?-->\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+
+    @staticmethod
     def split_content(content: str, max_chunk_len: int = 1850) -> list[str]:
         """Split content intelligently along newlines without exceeding max_chunk_len."""
         if not content:
@@ -256,6 +268,9 @@ class VoicePlaybackService:
         extra_files: Optional[list[discord.File]] = None,
     ) -> None:
         """Synthesize VoiceVox audio, stream to connected voice channel, and send reply."""
+        # Strip internal AI-only HTML directive comments (e.g. from direct slash command tool outputs)
+        answer = self.strip_internal_directives(answer or "")
+
         # Only synthesize VoiceVox audio if bot is connected to a voice channel or audio attachment is requested
         voice_client: Optional[discord.VoiceClient] = None
         if hasattr(interaction, "guild") and interaction.guild:

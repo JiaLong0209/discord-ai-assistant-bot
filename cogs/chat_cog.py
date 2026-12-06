@@ -165,7 +165,7 @@ class ChatCog(commands.Cog, name="Chat"):
         )
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[:self.responder.ai_provider.max_len],
+            answer=answer,
             attach_audio_file=False,
             mention_user=self.mention_user
         )
@@ -179,7 +179,7 @@ class ChatCog(commands.Cog, name="Chat"):
         answer = await self.responder.ai_provider.fix_grammar(text)
         await self.playback_service.play_or_reply(
             interaction=interaction,
-            answer=answer[:self.responder.ai_provider.max_len],
+            answer=answer,
             attach_audio_file=False,
             mention_user=self.mention_user
         )

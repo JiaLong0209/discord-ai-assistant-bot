@@ -79,6 +79,8 @@ class MusicCog(commands.Cog, name="Music"):
 
         try:
             report = await tool.execute(**exec_kwargs)
+            from services.voice_playback import VoicePlaybackService
+            report = VoicePlaybackService.strip_internal_directives(report)
             files = [
                 discord.File(io.BytesIO(fbytes), filename=fname)
                 for fname, fbytes in tool.last_generated_files
@@ -155,6 +157,8 @@ class MusicCog(commands.Cog, name="Music"):
 
         try:
             report = await tool.execute(**exec_kwargs)
+            from services.voice_playback import VoicePlaybackService
+            report = VoicePlaybackService.strip_internal_directives(report)
             files = [
                 discord.File(io.BytesIO(fbytes), filename=fname)
                 for fname, fbytes in tool.last_generated_files

@@ -258,7 +258,7 @@ class VideoAnalysisTool(BaseTool):
                         yt_kwargs["force_refresh"] = True
                     raw_transcript_report = await asyncio.wait_for(
                         self.youtube_tool.execute(**yt_kwargs),
-                        timeout=18.0,
+                        timeout=35.0,
                     )
                     if "#### Video Transcript:" in raw_transcript_report:
                         transcript_text = raw_transcript_report.split("#### Video Transcript:")[1].strip()

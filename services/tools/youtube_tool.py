@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -115,6 +116,94 @@ class YouTubeTool(BaseTool):
             transcript = next(iter(transcript_list))
             return list(transcript.fetch())
 
+    def _sync_fetch_transcript_via_ytdlp(self, video_id: str) -> List[Dict[str, Any]]:
+        """Fallback subtitle extractor using yt-dlp (handles YouTube IP/signature issues better)."""
+        import yt_dlp
+
+        ydl_opts: Dict[str, Any] = {
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "quiet": True,
+            "no_warnings": True,
+            "socket_timeout": 12,
+        }
+        proxy_url = os.getenv("YOUTUBE_PROXY_URL", "").strip()
+        if proxy_url:
+            ydl_opts["proxy"] = proxy_url
+        cookies_browser = os.getenv("YOUTUBE_COOKIES_BROWSER", "").strip()
+        if cookies_browser:
+            ydl_opts["cookiesfrombrowser"] = (cookies_browser,)
+
+        canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(canonical_url, download=False)
+            if not info:
+                return []
+
+            # Prefer manual subtitles, then automatic captions
+            tracks = None
+            for source_key in ("subtitles", "automatic_captions"):
+                sub_map = info.get(source_key) or {}
+                if not sub_map:
+                    continue
+                for lang in self.PREFERRED_LANGUAGES:
+                    if lang in sub_map and sub_map[lang]:
+                        tracks = sub_map[lang]
+                        break
+                    # Match prefix like zh-Hans / zh-Hant / en-orig
+                    prefix_match = next((k for k in sub_map if k.startswith(lang) and sub_map[k]), None)
+                    if prefix_match:
+                        tracks = sub_map[prefix_match]
+                        break
+                if tracks:
+                    break
+                # Fallback to first available language track
+                first_lang = next((k for k in sub_map if sub_map[k]), None)
+                if first_lang:
+                    tracks = sub_map[first_lang]
+                    break
+
+            if not tracks:
+                return []
+
+            # Prefer json3 format for clean timestamped segments
+            chosen = next((t for t in tracks if t.get("ext") == "json3" and t.get("url")), None)
+            if not chosen:
+                chosen = next((t for t in tracks if t.get("ext") == "vtt" and t.get("url")), None)
+            if not chosen:
+                return []
+
+            raw_bytes = ydl.urlopen(chosen["url"]).read()
+            raw_str = raw_bytes.decode("utf-8", errors="replace")
+
+            snippets: List[Dict[str, Any]] = []
+            if chosen.get("ext") == "json3":
+                payload = json.loads(raw_str)
+                for ev in payload.get("events", []):
+                    segs = ev.get("segs")
+                    if not segs:
+                        continue
+                    text = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+                    if not text:
+                        continue
+                    start_sec = float(ev.get("tStartMs", 0)) / 1000.0
+                    snippets.append({"start": start_sec, "text": text})
+            else:
+                # Simple WebVTT parser fallback
+                cur_start = 0.0
+                for line in raw_str.splitlines():
+                    line = line.strip()
+                    m = re.match(r"(\d+):(\d+):(\d+)[.,]\d+\s*-->", line)
+                    if m:
+                        cur_start = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+                    elif line and not line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE")) and "-->" not in line:
+                        clean = re.sub(r"<[^>]+>", "", line).strip()
+                        if clean:
+                            snippets.append({"start": cur_start, "text": clean})
+
+            return snippets
+
     async def execute(self, url: str, **kwargs: Any) -> str:
         """Fetch YouTube metadata and transcript asynchronously."""
         url = (url or "").strip()
@@ -148,28 +237,39 @@ class YouTubeTool(BaseTool):
         title = metadata.get("title", "YouTube Video")
         author = metadata.get("author_name", "Unknown Creator")
 
-        # 2. Fetch transcript with strict timeout to avoid hanging on YouTube IP blocks
+        # 2. Fetch transcript with strict timeout + yt-dlp fallback on IP block / failure
+        snippets: List[Any] = []
+        primary_err: Optional[Exception] = None
         try:
             snippets = await asyncio.wait_for(
                 asyncio.to_thread(self._sync_fetch_transcript, video_id),
                 timeout=15.0,
             )
-        except asyncio.TimeoutError:
-            logger.warning("Transcript fetch timed out (15s) for %s (likely IP blocked or throttled).", video_id)
-            return (
-                f"### YouTube Video: [{title}]({canonical_url})\n"
-                f"- **Channel**: {author}\n"
-                f"- **Video ID**: `{video_id}`\n"
-                f"- **Transcript Status**: Timed out while fetching subtitles (YouTube may be throttling/blocking this IP).\n"
-                f"- **Notice**: Please answer or discuss based on the video title and context."
-            )
         except Exception as exc:
-            logger.warning("Could not fetch transcript for %s: %s", video_id, exc)
+            primary_err = exc
+            logger.warning("Primary transcript fetch failed for %s (%s); trying yt-dlp fallback...", video_id, exc)
+            try:
+                snippets = await asyncio.wait_for(
+                    asyncio.to_thread(self._sync_fetch_transcript_via_ytdlp, video_id),
+                    timeout=18.0,
+                )
+                if snippets:
+                    logger.info("yt-dlp subtitle fallback succeeded for %s (%d snippets)", video_id, len(snippets))
+            except Exception as ytdlp_exc:
+                logger.warning("yt-dlp subtitle fallback also failed for %s: %s", video_id, ytdlp_exc)
+                snippets = []
+
+        if not snippets:
+            status_note = (
+                "Timed out while fetching subtitles (YouTube may be throttling/blocking this IP)."
+                if isinstance(primary_err, asyncio.TimeoutError)
+                else "No public subtitles or auto-generated captions available for this video."
+            )
             return (
                 f"### YouTube Video: [{title}]({canonical_url})\n"
                 f"- **Channel**: {author}\n"
                 f"- **Video ID**: `{video_id}`\n"
-                f"- **Transcript Status**: No public subtitles or auto-generated captions available for this video.\n"
+                f"- **Transcript Status**: {status_note}\n"
                 f"- **Notice**: Please answer or discuss based on the video title and context."
             )
 

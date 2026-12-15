@@ -21,7 +21,7 @@ class MidiAnalysisTool(BaseTool):
     def __init__(
         self,
         api_url: str = "http://127.0.0.1:11451",
-        timeout: float = 120.0,
+        timeout: float = 300.0,
         artifact_repository: Optional[Any] = None,
         temp_media_service: Optional[Any] = None,
     ) -> None:
@@ -63,7 +63,7 @@ class MidiAnalysisTool(BaseTool):
                 },
                 "model_name": {
                     "type": "string",
-                    "description": "Model used for music analysis report synthesis. Defaults to 'gemini-3.1-flash-lite'.",
+                    "description": "Model used for music analysis report synthesis. Defaults to 'gemini-3.5-flash-lite'.",
                 },
                 "enable_rag": {
                     "type": "boolean",
@@ -130,15 +130,28 @@ class MidiAnalysisTool(BaseTool):
 
     async def execute(self, **kwargs: Any) -> str:
         """Execute MIDI analysis for one or multiple MIDI files."""
+        default_model = os.getenv("MIDI_ANALYZER_MODEL", "gemini-3.5-flash-lite")
+        raw_user_prompt = (kwargs.get("user_prompt") or "").strip()
+        detailed_requirements = (
+            "【必備深度分析要求 (Mandatory Music Theory Depth)】\n"
+            "1. 完整逐小節／逐樂句和弦進行 (Complete Chord Progression)：嚴格依據 Music21 提取的實際數據，從 M1 到最後一小節完整列出每個樂句／小節的和弦進行，不可省略跳段！每個和弦請同時標註『實際和弦記號（如 G#m, C#m7, D#7b9, E, F#）』與『羅馬數字級數與轉位（如 i, iv7, V7/V, bVI, vii°7）』，並去除過度雜亂的音集理論怪名，還原為專業音樂家易讀的和弦標記。\n"
+            "2. 明確的樂句切分與樂句分類 (Phrase Structure & Classification)：將全曲切分為清楚的樂段（Intro / A / A' / B / Bridge / Coda）與個別樂句（標註精確小節範圍，如 M1–M4、M5–M8、M9–M16），並逐一明確分類每個樂句的結構類型——例如：樂句型 (Sentence: 2+2+4 / 1+1+2)、平行樂段 (Parallel Period: 前句 Antecedent + 後句 Consequent)、對比樂段 (Contrasting Period)、雙重樂段 (Double Period)、樂句群 (Phrase Group)、連鎖樂句 (Phrase Chain)、模進展開句 (Sequential Continuation)——同時標明每個樂句結尾的終止式類型（PAC 完全正格終止、IAC 不完全正格終止、HC 半終止、DC 假終止、PC 變格終止）。\n"
+            "3. 機能和聲、離調／轉調、聲部導進與作曲技法：深入解析低音線（Bass Line / Pedal Point）、二次屬和弦、借用和弦、減七／增六和弦功能、動機發展手法與具體編曲建議。\n"
+            "4. 禁止使用 LaTeX 語法（如 $...$ 或 \\sharp），一律用純文字／Unicode（如 G#m、bVI、vii°7）。"
+        )
+        enriched_user_prompt = (
+            f"{raw_user_prompt}\n\n{detailed_requirements}" if raw_user_prompt else detailed_requirements
+        )
+
         # Options
         options = {
-            "model_name": kwargs.get("model_name", "gemini-3.1-flash-lite"),
+            "model_name": kwargs.get("model_name") or default_model,
             "enable_rag": kwargs.get("enable_rag", False),
             "enable_cag": kwargs.get("enable_cag", False),
             "lang": kwargs.get("lang", "zh-tw"),
             "start_measure": kwargs.get("start_measure"),
             "end_measure": kwargs.get("end_measure"),
-            "user_prompt": kwargs.get("user_prompt"),
+            "user_prompt": enriched_user_prompt,
             "temperature": kwargs.get("temperature", 0.3),
         }
 
@@ -190,8 +203,10 @@ class MidiAnalysisTool(BaseTool):
         )
 
         directive = (
-            "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response. "
-            "DO NOT summarize, condense, or omit any sections, tables, measure numbers, chord progressions, or theoretical explanations! "
+            "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, "
+            "AND proactively EXPAND and ELABORATE upon it! "
+            "DO NOT summarize, condense, or omit any sections, phrase classifications (樂句分類), cadence types, measure numbers, chord progressions, or theoretical explanations! "
+            "Your final response MUST be AT LEAST as comprehensive, structured, and detailed as this report, and NEVER smaller or shorter! "
             "DO NOT use LaTeX math ($...$). Output all chord progressions, Roman numerals, and keys in clean plain text / Unicode! "
             "You may ONLY adapt the introductory greeting, tone/persona, and closing remarks. -->\n\n"
         )
@@ -260,7 +275,14 @@ class MidiAnalysisTool(BaseTool):
                 f"`poetry run python llm-midi-analyzer/src/server.py --port 11451`\n"
                 f"詳細錯誤：{conn_err}"
             )
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.exception("MIDI analysis timed out after %.1fs via %s", self.timeout, self.api_url)
+            return (
+                f"Error executing midi_analysis: TimeoutError (MIDI analysis server {self.api_url} "
+                f"did not respond within {self.timeout:.0f}s)."
+            )
         except Exception as exc:
             logger.exception("MIDI analysis failed: %s", exc)
-            return f"Error executing midi_analysis: {exc}"
+            err_detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            return f"Error executing midi_analysis: {err_detail}"
 

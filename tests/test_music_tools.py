@@ -281,6 +281,35 @@ async def test_music_analysis_tool():
     mock_reporter.finish.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_music_analysis_tool_blocks_hallucination_on_midi_error():
+    music_tool = MagicMock(spec=MusicToMidiTool)
+    dummy_midi = b"MThd_MIDI_DATA"
+    music_tool.last_generated_files = [("track.mid", dummy_midi)]
+    music_tool.execute = AsyncMock(return_value="Transcription done")
+
+    midi_tool = MagicMock(spec=MidiAnalysisTool)
+    midi_tool.execute = AsyncMock(return_value="Error executing midi_analysis: TimeoutError (exceeded 300s)")
+
+    mock_repo = MagicMock()
+    combined_tool = MusicAnalysisTool(
+        music_to_midi_tool=music_tool,
+        midi_analysis_tool=midi_tool,
+        artifact_repository=mock_repo,
+    )
+
+    result = await combined_tool.execute(
+        url="https://youtube.com/watch?v=123",
+        guild_id=999,
+    )
+
+    assert "CRITICAL ANTI-HALLUCINATION INSTRUCTION FOR AI" in result
+    assert "TimeoutError" in result
+    assert "音樂綜合分析報告" not in result
+    mock_repo.save.assert_not_called()
+    assert len(combined_tool.last_generated_files) == 1
+
+
 # 5. MusicCog Slash Command Callback Tests
 @pytest.mark.asyncio
 async def test_music_cog_slash_commands():

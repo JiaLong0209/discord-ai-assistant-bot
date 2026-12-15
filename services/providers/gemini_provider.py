@@ -226,7 +226,7 @@ class GeminiProvider(BaseAIProvider):
         text = re.sub(r"^(?:@\S+\s*)?\[Tool:[\s\S]*?\](?:\s*->\s*)?", "", text).strip()
 
         # 1b. Strip any leaked HTML critical directives or echoed system-prompt rules
-        text = re.sub(r"<!--\s*\[CRITICAL INSTRUCTION FOR AI\][\s\S]*?-->\s*", "", text, flags=re.IGNORECASE).strip()
+        text = re.sub(r"<!--\s*\[CRITICAL[^\]]*INSTRUCTION FOR AI\][\s\S]*?-->\s*", "", text, flags=re.IGNORECASE).strip()
         text = re.sub(
             r"^(?:分析本体は一切削らず[^\n]*?(?:回答すること|出力すること)[！!]?\s*(?:---\s*)?)+",
             "",

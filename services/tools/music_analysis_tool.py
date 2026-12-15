@@ -125,13 +125,39 @@ class MusicAnalysisTool(BaseTool):
             "user_prompt": user_prompt,
             "guild_id": guild_id,
             "progress_reporter": progress_reporter,
+            "_is_subtask": True,
         }
 
         try:
             harmonic_report = await self.midi_analysis_tool.execute(**analysis_options)
+
+            # Guard against silent failures/timeouts: NEVER wrap an error as a valid report or let the AI hallucinate chords
+            stripped_report = (harmonic_report or "").strip()
+            if (
+                not stripped_report
+                or stripped_report.startswith("Error")
+                or "[!] Gemini Final Report failed" in stripped_report
+            ):
+                logger.warning("MidiAnalysisTool returned failure during music_analysis: %s", stripped_report[:300])
+                if progress_reporter:
+                    await progress_reporter.finish("⚠️ MIDI 轉譜成功，但樂理分析伺服器逾時或發生錯誤！")
+                return (
+                    "<!-- [CRITICAL ANTI-HALLUCINATION INSTRUCTION FOR AI]: The MIDI harmonic analysis server FAILED or TIMED OUT. "
+                    "You DO NOT have the actual key, chord progressions, or musical form of this track! "
+                    "DO NOT guess, invent, or fabricate any chord progressions, key signatures, or measure analyses from the song title! "
+                    "Honestly report the exact error below to the user, let them know the transcribed MIDI file is still attached, "
+                    "and suggest asking to re-analyze the cached MIDI (`midi_analysis` with `use_latest=True`). -->\n\n"
+                    f"⚠️ **音樂樂理分析階段失敗（MIDI 轉譜已完成並已隨附下載）**\n"
+                    f"- **MIDI 檔案**：`{midi_filename}`\n"
+                    f"- **失敗原因**：`{stripped_report}`\n\n"
+                    f"👉 你可以直接回覆「再分析一次剛才的 MIDI」來直接重跑樂理分析（不需重新轉譜）。"
+                )
+
             directive = (
-                "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response. "
-                "DO NOT summarize, condense, or omit any sections, tables, measure numbers, chord progressions, or theoretical explanations! "
+                "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of the following analysis report in your response, "
+                "AND proactively EXPAND and ELABORATE upon it! "
+                "DO NOT summarize, condense, or omit any sections, phrase classifications (樂句分類), cadence types, tables, measure numbers, chord progressions, or theoretical explanations! "
+                "Your final response MUST be AT LEAST as comprehensive, structured, and detailed as this report, and NEVER smaller or shorter! "
                 "DO NOT use LaTeX math ($...$). Output all chord progressions, Roman numerals, and keys in clean plain text / Unicode! "
                 "You may ONLY adapt the introductory greeting, tone/persona, and closing remarks. -->\n\n"
             )

@@ -46,7 +46,7 @@ class Settings:
     enable_emoji_mimic: bool = True
     ai_temperature: float = 0.0
     midi_analyzer_api_url: str = "http://127.0.0.1:11451"
-    midi_analyzer_timeout: float = 120.0
+    midi_analyzer_timeout: float = 300.0
     audiomidi_api_url: str = "http://127.0.0.1:19198"
     audiomidi_timeout: float = 300.0
     max_temp_images: int = 25
@@ -127,9 +127,9 @@ def get_settings() -> Settings:
 
     midi_analyzer_api_url = os.getenv("MIDI_ANALYZER_API_URL", "http://127.0.0.1:11451")
     try:
-        midi_analyzer_timeout = float(os.getenv("MIDI_ANALYZER_TIMEOUT", "120.0"))
+        midi_analyzer_timeout = float(os.getenv("MIDI_ANALYZER_TIMEOUT", "300.0"))
     except (ValueError, TypeError):
-        midi_analyzer_timeout = 120.0
+        midi_analyzer_timeout = 300.0
 
     audiomidi_api_url = os.getenv("AUDIOMIDI_API_URL", "http://127.0.0.1:19198")
     try:

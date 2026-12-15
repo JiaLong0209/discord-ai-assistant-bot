@@ -43,7 +43,7 @@ class VoicePlaybackService:
         if not text:
             return ""
         return re.sub(
-            r"<!--\s*\[CRITICAL INSTRUCTION FOR AI\][\s\S]*?-->\s*",
+            r"<!--\s*\[CRITICAL[^\]]*INSTRUCTION FOR AI\][\s\S]*?-->\s*",
             "",
             text,
             flags=re.IGNORECASE,

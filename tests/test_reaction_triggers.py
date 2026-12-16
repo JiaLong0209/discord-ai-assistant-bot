@@ -15,13 +15,14 @@ def test_reaction_trigger_service_defaults():
         svc = ReactionTriggerService(base_dir=tmpdir)
         guild_id = 12345
 
-        # Check default triggers
+        # Check default triggers (disabled by default for new guilds)
         triggers = svc.get_triggers(guild_id)
         assert triggers == DEFAULT_TRIGGERS
         assert triggers.get("屁眼") == "🥺"
         assert triggers.get("皮炎") == "🥺"
         assert triggers.get("ぴえん") == "🥺"
-        assert svc.is_enabled(guild_id) is True
+        assert svc.is_enabled(guild_id) is False
+        assert svc.find_matching_triggers(guild_id, "ぴえん") == []
 
 
 def test_reaction_trigger_service_crud():
@@ -58,6 +59,7 @@ def test_reaction_trigger_matching():
     with tempfile.TemporaryDirectory() as tmpdir:
         svc = ReactionTriggerService(base_dir=tmpdir)
         guild_id = 88888
+        svc.set_enabled(guild_id, True)
 
         # Test matching default keywords
         matches = svc.find_matching_triggers(guild_id, "今天肚子好痛，屁眼很不舒服")
@@ -80,6 +82,7 @@ def test_reaction_trigger_matching():
 async def test_reaction_cog_keyword_listener():
     with tempfile.TemporaryDirectory() as tmpdir:
         svc = ReactionTriggerService(base_dir=tmpdir)
+        svc.set_enabled(777777, True)
         bot = MagicMock()
         bot.user.id = 111111111111111111
 
@@ -116,6 +119,7 @@ async def test_reaction_cog_keyword_listener():
 async def test_reaction_cog_keyword_random_delay():
     with tempfile.TemporaryDirectory() as tmpdir:
         svc = ReactionTriggerService(base_dir=tmpdir)
+        svc.set_enabled(777777, True)
         bot = MagicMock()
         bot.user.id = 111111111111111111
 

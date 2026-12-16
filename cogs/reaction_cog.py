@@ -35,17 +35,20 @@ class ReactionCog(commands.Cog, name="Reaction"):
         ai_provider: BaseAIProvider,
         history_manager: ChatHistoryManager,
         reaction_trigger_service: Optional[ReactionTriggerService] = None,
-        enabled_default: bool = True,
+        guild_settings: Optional[Any] = None,
+        enabled_default: bool = False,
         keyword_delay_range: Tuple[float, float] = (1.0, 10.0),
     ) -> None:
         self.bot = bot
         self.ai_provider = ai_provider
         self.history_manager = history_manager
-        self.trigger_service = reaction_trigger_service or getattr(bot, "reaction_trigger_service", None) or ReactionTriggerService()
+        from services.guild_settings_service import resolve_guild_settings
+        self.guild_settings = resolve_guild_settings(guild_settings, bot)
+        self.trigger_service = reaction_trigger_service or getattr(bot, "reaction_trigger_service", None) or ReactionTriggerService(guild_settings=self.guild_settings)
         self.enabled_default = enabled_default
         self.keyword_delay_range = keyword_delay_range
 
-        # Per-guild toggle overrides (guild_id -> bool)
+        # Per-guild toggle overrides fallback when guild_settings is absent (unit tests)
         self._guild_toggles: Dict[int, bool] = {}
 
         # Token-saving cache: set of message IDs already evaluated or reacted to
@@ -55,9 +58,12 @@ class ReactionCog(commands.Cog, name="Reaction"):
         self._channel_cooldown: Dict[int, float] = {}
 
     def is_enabled(self, guild_id: Optional[int]) -> bool:
-        """Check if emoji mimicry is enabled for this guild."""
-        if guild_id and guild_id in self._guild_toggles:
-            return self._guild_toggles[guild_id]
+        """Check if LLM contextual emoji mimicry is enabled for this guild."""
+        if guild_id:
+            if guild_id in self._guild_toggles:
+                return self._guild_toggles[guild_id]
+            if self.guild_settings is not None:
+                return bool(self.guild_settings.get(guild_id, "emoji_mimic_enabled", self.enabled_default))
         return self.enabled_default
 
     @classmethod
@@ -553,12 +559,14 @@ class ReactionCog(commands.Cog, name="Reaction"):
     )
     @app_commands.describe(enable="Set to True to enable, False to disable")
     async def toggle_emoji_mimic(self, interaction: discord.Interaction, enable: bool) -> None:
-        """Toggle contextual emoji reactions for current guild."""
+        """Toggle contextual emoji reactions for current guild (persisted to settings.json)."""
         guild_id = interaction.guild_id if interaction.guild else 0
         self._guild_toggles[guild_id] = enable
+        if self.guild_settings is not None and guild_id:
+            self.guild_settings.set(guild_id, "emoji_mimic_enabled", enable)
         status_text = "Enabled (開啟)" if enable else "Disabled (關閉)"
         await interaction.response.send_message(
-            f"✅ Contextual Emoji Reactions are now **{status_text}** for this server.",
+            f"✅ Contextual Emoji Reactions are now **{status_text}** for this server (saved to `settings.json`).",
             ephemeral=True
         )
 
@@ -568,8 +576,9 @@ async def setup(bot: commands.Bot) -> None:
     ai_provider = getattr(bot, "ai_provider", None) or (getattr(ai_responder, "ai_provider", None) if ai_responder else None)
     hist = getattr(bot, "history_manager", None) or (getattr(ai_responder, "history_manager", None) if ai_responder else None)
     settings = getattr(bot, "_settings", None) or getattr(bot, "settings", None)
-    enabled_default = getattr(settings, "enable_emoji_mimic", True)
+    enabled_default = getattr(settings, "enable_emoji_mimic", False)
     trigger_service = getattr(bot, "reaction_trigger_service", None)
+    guild_settings = getattr(bot, "guild_settings_service", None)
 
     if ai_provider and hist:
         await bot.add_cog(ReactionCog(
@@ -577,6 +586,7 @@ async def setup(bot: commands.Bot) -> None:
             ai_provider=ai_provider,
             history_manager=hist,
             reaction_trigger_service=trigger_service,
+            guild_settings=guild_settings,
             enabled_default=enabled_default
         ))
         logger.info("Loaded ReactionCog successfully.")

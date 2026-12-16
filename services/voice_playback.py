@@ -28,7 +28,8 @@ class VoicePlaybackService:
         backup_service: Optional[BackupService] = None,
         backup_audio: bool = True,
         backup_text: bool = True,
-        max_len: int = 1900
+        max_len: int = 1900,
+        guild_settings: Optional[Any] = None,
     ) -> None:
         self.bot = bot
         self.voicevox_service = voicevox_service
@@ -36,6 +37,7 @@ class VoicePlaybackService:
         self.backup_audio = backup_audio
         self.backup_text = backup_text
         self.max_len = max_len
+        self.guild_settings = guild_settings
 
     @staticmethod
     def strip_internal_directives(text: str) -> str:
@@ -280,16 +282,25 @@ class VoicePlaybackService:
 
         need_voice = bool(voice_client and voice_client.is_connected()) or attach_audio_file
 
+        guild_id = interaction.guild.id if getattr(interaction, "guild", None) else 0
+        from services.guild_settings_service import resolve_guild_settings
+        gs = resolve_guild_settings(self.guild_settings, self.bot)
+        guild_speaker = gs.get(guild_id, "voicevox_speaker", None) if (gs and guild_id) else None
+        effective_backup_text = bool(gs.get(guild_id, "backup_text", self.backup_text)) if (gs and guild_id) else self.backup_text
+        effective_backup_audio = bool(gs.get(guild_id, "backup_audio", self.backup_audio)) if (gs and guild_id) else self.backup_audio
+
         wav_bytes: Optional[bytes] = None
         if need_voice and self.voicevox_service is not None:
             try:
-                wav_bytes = await self.voicevox_service.synthesize(answer)
+                if guild_speaker is not None:
+                    wav_bytes = await self.voicevox_service.synthesize(answer, speaker=int(guild_speaker))
+                else:
+                    wav_bytes = await self.voicevox_service.synthesize(answer)
             except Exception as exc:
                 logger.warning("VoiceVox synthesis error: %s. Falling back to text-only.", exc)
                 wav_bytes = None
 
-        speaker_id = self.voicevox_service.default_speaker if self.voicevox_service else 1
-        guild_id = interaction.guild.id if interaction.guild else 0
+        speaker_id = int(guild_speaker) if guild_speaker is not None else (self.voicevox_service.default_speaker if self.voicevox_service else 1)
 
         # Optionally prepend user mention
         content = answer
@@ -297,7 +308,7 @@ class VoicePlaybackService:
             content = f"<@{interaction.user.id}> {answer}"
 
         # Text backup
-        if self.backup_text and self.backup_service:
+        if effective_backup_text and self.backup_service:
             self.backup_service.backup_text(content, speaker_id, guild_id)
 
         # Pre-fetch image attachments (up to 10 images concurrently) and assemble into a single collage
@@ -314,7 +325,7 @@ class VoicePlaybackService:
 
         if wav_bytes:
             # Audio backup (auto-compressed to MP3)
-            if self.backup_audio and self.backup_service:
+            if effective_backup_audio and self.backup_service:
                 self.backup_service.backup_audio(wav_bytes, speaker_id, guild_id)
 
             # Write TTS audio to temporary file

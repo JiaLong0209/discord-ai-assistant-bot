@@ -105,10 +105,14 @@ class GeminiProvider(BaseAIProvider):
     def _get_model(
         self,
         server_memory: Optional[str] = None,
-        tools: Optional[Any] = None
+        tools: Optional[Any] = None,
+        model_override: Optional[str] = None,
+        temperature_override: Optional[float] = None,
+        system_prompt_override: Optional[str] = None,
     ) -> genai.GenerativeModel:
-        """Get GenerativeModel with optional server memory and tools configured."""
-        if not (server_memory and server_memory.strip()) and not tools:
+        """Get GenerativeModel with optional server memory, tools, and per-guild overrides."""
+        has_overrides = any(x is not None for x in (model_override, temperature_override, system_prompt_override))
+        if not (server_memory and server_memory.strip()) and not tools and not has_overrides:
             return self._model
 
         memory_block = ""
@@ -159,13 +163,16 @@ class GeminiProvider(BaseAIProvider):
                 "   データの統計、グラフ描画、計算を行う場合は、`python_interpreter` を呼び出して実行し、stdout の正確な出力データに基づいて回答を作成してください。"
             )
 
-        combined = f"{self._system_prompt}{memory_block}{tool_instruction_block}" if self._system_prompt else f"{memory_block}{tool_instruction_block}"
+        effective_prompt = system_prompt_override if system_prompt_override is not None else self._system_prompt
+        effective_model = model_override or self._model_text
+        effective_temp = float(temperature_override) if temperature_override is not None else self._temperature
+        combined = f"{effective_prompt}{memory_block}{tool_instruction_block}" if effective_prompt else f"{memory_block}{tool_instruction_block}"
         return genai.GenerativeModel(
-            model_name=self._model_text,
+            model_name=effective_model,
             system_instruction=combined or None,
             tools=tools or None,
             generation_config=genai.GenerationConfig(
-                temperature=self._temperature,
+                temperature=effective_temp,
                 max_output_tokens=self._max_output_tokens,
             )
         )
@@ -343,6 +350,9 @@ class GeminiProvider(BaseAIProvider):
         tool_registry: Optional[Any] = None,
         guild_id: int = 0,
         channel: Optional[Any] = None,
+        model_override: Optional[str] = None,
+        temperature_override: Optional[float] = None,
+        system_prompt_override: Optional[str] = None,
     ) -> str:
         """Chat-style generation with rolling history, optional server memory, and autonomous tool calling."""
         clean_user = re.sub(r"^\[time:.*?\]\s*", "", user_message or "").strip()
@@ -364,7 +374,16 @@ class GeminiProvider(BaseAIProvider):
             logger.info("Server Memory injected into System Instruction (%d chars)", len(server_memory))
 
         tool_declarations = tool_registry.get_tool_declarations() if tool_registry else None
-        model = self._get_model(server_memory, tools=tool_declarations)
+        if any(x is not None for x in (model_override, temperature_override, system_prompt_override)):
+            model = self._get_model(
+                server_memory,
+                tools=tool_declarations,
+                model_override=model_override,
+                temperature_override=temperature_override,
+                system_prompt_override=system_prompt_override,
+            )
+        else:
+            model = self._get_model(server_memory, tools=tool_declarations)
 
         response = await asyncio.to_thread(model.generate_content, gemini_history)
         self.log_response_info(response)
@@ -394,9 +413,12 @@ class GeminiProvider(BaseAIProvider):
             if not function_calls:
                 # Anti-hallucination guard: if model faked tool text, unverified image URLs, sandbox file links, or tool promises without executing tools
                 if rounds == 1 and not executed_tool_summaries:
-                    raw_uncleaned = "".join(
-                        getattr(p, "text", "") for p in parts if not getattr(p, "thought", False)
-                    ).strip() or (getattr(response, "text", "") or "").strip()
+                    part_texts = [
+                        t for p in parts
+                        if not getattr(p, "thought", False) and isinstance((t := getattr(p, "text", None)), str)
+                    ]
+                    resp_text = getattr(response, "text", None)
+                    raw_uncleaned = "".join(part_texts).strip() or (resp_text.strip() if isinstance(resp_text, str) else "")
                     raw_text = self.extract_clean_text(response)
                     user_lower = (user_message or "").lower()
 

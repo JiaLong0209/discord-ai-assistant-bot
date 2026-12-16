@@ -191,6 +191,7 @@
 | `/toggle_listen` | *None* | Toggle reply to all server messages vs. mentions only. |
 | `/toggle_backup_audio` | *None* | Toggle automatic MP3 audio backup archiving. |
 | `/toggle_backup_text` | *None* | Toggle text response archiving. |
+| `/guild_settings` | *None* | Display all active per-server settings (`storage/memory/<guild_id>/settings.json`) and overrides. |
 | `/help` | *None* | Display a comprehensive, categorized Discord embed of all commands. |
 
 ---
@@ -259,6 +260,8 @@ cp .env_template .env
 | `MIDI_ANALYZER_MODEL` | Optional | `gemini-3.5-flash-lite` | Gemini model requested for OmniLLM-Muse harmonic & phrase classification reports. |
 | `AUDIOMIDI_API_URL` | Optional | `http://127.0.0.1:19198` | REST API base URL of the AudioMIDI Studio transcription & download server. |
 | `AUDIOMIDI_TIMEOUT` | Optional | `300.0` | Timeout in seconds for Audio-to-MIDI transcription / YouTube downloads. |
+| `ENABLE_REACTION_TRIGGERS` | Optional | `false` | Global default for keyword emoji reactions (overridable per-server in `settings.json`). |
+| `ENABLE_EMOJI_MIMIC` | Optional | `false` | Global default for LLM contextual emoji mimicry (overridable per-server in `settings.json`). |
 | `YOUTUBE_PROXY_URL` | Optional | — | Optional HTTP/HTTPS proxy URL for `youtube-transcript-api` and `yt-dlp` subtitle fallback. |
 | `YOUTUBE_COOKIES_BROWSER` | Optional | — | Optional browser name (e.g., `firefox`, `chrome`) passed to `yt-dlp` for cookie-authenticated subtitles. |
 
@@ -326,6 +329,8 @@ The codebase is built around **SOLID Principles** and documented in detail in [`
 │   │   ├── python_interpreter_tool.py # Sandboxed Python execution with CJK Matplotlib guard
 │   │   └── progress_reporter.py  # Rate-limited live Unicode progress bar reporter
 │   ├── voice_playback.py         # VoicePlaybackService (Synthesis, E2EE Voice, auto-chunking & directive stripping)
+│   ├── guild_settings_service.py # Per-guild persistent settings.json (overrides & global default inheritance)
+│   ├── reaction_trigger_service.py # Per-guild keyword-to-emoji reaction triggers (OFF by default)
 │   ├── memory_service.py         # MemoryService (storage/memory/<guild_id>/memory.md)
 │   ├── chat_history.py           # In-memory rolling conversation history
 │   ├── backup_service.py         # BackupService (Realtime MP3 compression)

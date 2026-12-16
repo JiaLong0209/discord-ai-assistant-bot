@@ -98,10 +98,11 @@ class ChatHistoryManager:
             self._history[guild_id] = self._history[guild_id][-max_items:]
         self._save_history(guild_id)
 
-    def get_latest_history(self, guild_id: int) -> List[dict]:
+    def get_latest_history(self, guild_id: int, limit: int | None = None) -> List[dict]:
         if guild_id not in self._history or not self._history[guild_id]:
             self._history[guild_id] = self._load_history(guild_id)
-        latest = self._history[guild_id][-self.latest_n * 2:]
+        effective_n = limit if (limit is not None and limit > 0) else self.latest_n
+        latest = self._history[guild_id][-effective_n * 2:]
         logger.info(f"Latest history: {latest}")
         return latest
 

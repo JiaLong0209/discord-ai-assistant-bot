@@ -30,7 +30,8 @@ class ChatCog(commands.Cog, name="Chat"):
         memory_service: Optional[MemoryService] = None,
         blacklist_service: Optional[BlacklistService] = None,
         listen_all_messages: bool = False,
-        mention_user: bool = True
+        mention_user: bool = True,
+        guild_settings: Optional[object] = None,
     ) -> None:
         self.bot = bot
         self.responder = responder
@@ -39,6 +40,14 @@ class ChatCog(commands.Cog, name="Chat"):
         self.blacklist_service = blacklist_service
         self.listen_all_messages = listen_all_messages
         self.mention_user = mention_user
+        self.guild_settings = guild_settings
+
+    def _get_guild_bool(self, guild_id: int, key: str, default: bool) -> bool:
+        from services.guild_settings_service import resolve_guild_settings
+        gs = resolve_guild_settings(self.guild_settings, self.bot)
+        if gs is not None and guild_id:
+            return bool(gs.get(guild_id, key, default))
+        return default
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -64,8 +73,12 @@ class ChatCog(commands.Cog, name="Chat"):
             )
             return
 
-        # 3. Do not record or reply to other bots unless listen_all_messages is True
-        if message.author.bot and not self.listen_all_messages:
+        listen_all = self._get_guild_bool(ctx.id, "listen_all_messages", self.listen_all_messages)
+        mention = self._get_guild_bool(ctx.id, "mention_user", self.mention_user)
+        use_mem = self._get_guild_bool(ctx.id, "use_server_memory", getattr(self.responder, "use_server_memory", True))
+
+        # 3. Do not record or reply to other bots unless listen_all is True
+        if message.author.bot and not listen_all:
             return
 
         # Check and cache image attachments into temp_media_service
@@ -88,12 +101,12 @@ class ChatCog(commands.Cog, name="Chat"):
         self.responder.history_manager.add_user_message(ctx.id, user_name, history_entry)
 
         # Check auto memory update counter (every 10 messages)
-        if message.guild and self.memory_service and getattr(self.responder, "use_server_memory", True):
+        if message.guild and self.memory_service and use_mem:
             if self.memory_service.on_message_received(ctx.id):
                 asyncio.create_task(self._auto_update_memory(ctx.id, ctx.name))
 
         # Reply only if mentioned or listening to all messages
-        if not (self.listen_all_messages or self.bot.user in message.mentions):
+        if not (listen_all or self.bot.user in message.mentions):
             return
 
         async with message.channel.typing():
@@ -104,7 +117,7 @@ class ChatCog(commands.Cog, name="Chat"):
                 interaction=fake_interaction,
                 answer=answer,
                 attach_audio_file=False,
-                mention_user=self.mention_user,
+                mention_user=mention,
                 extra_files=extra_files,
             )
 
@@ -128,13 +141,14 @@ class ChatCog(commands.Cog, name="Chat"):
     @app_commands.command(name="q", description="Ask any question and get an AI-generated answer.")
     async def ask(self, interaction: discord.Interaction, text: str) -> None:
         await interaction.response.defer(thinking=True)
+        guild_id = interaction.guild_id or 0
         answer = await self.responder.get_answer(interaction, text)
         extra_files = self.responder.get_and_clear_generated_files()
         await self.playback_service.play_or_reply(
             interaction=interaction,
             answer=answer,
             attach_audio_file=False,
-            mention_user=self.mention_user,
+            mention_user=self._get_guild_bool(guild_id, "mention_user", self.mention_user),
             extra_files=extra_files,
         )
 

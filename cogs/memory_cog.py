@@ -96,14 +96,21 @@ class MemoryCog(commands.Cog, name="Memory"):
             summary = updated_memory[:self.preview_len] + "\n\n*(Full memory attached below)*"
             await interaction.followup.send(f"Memory updated and compacted:\n```markdown\n{summary}\n```", file=file)
 
-    @app_commands.command(name="toggle_memory", description="Toggle whether AI uses persistent server memory (memory.md).")
+    @app_commands.command(name="toggle_memory", description="Toggle whether AI uses persistent server memory (memory.md) for this server.")
     async def toggle_memory(self, interaction: discord.Interaction) -> None:
-        if self.responder:
+        ctx = GuildContext.from_interaction(interaction)
+        from services.guild_settings_service import resolve_guild_settings
+        gs = resolve_guild_settings(None, self.bot)
+        if gs is not None and ctx.id:
+            fallback = self.responder.use_server_memory if self.responder else True
+            new_val = gs.toggle(ctx.id, "use_server_memory", fallback=fallback)
+            status = "enabled" if new_val else "disabled"
+        elif self.responder:
             self.responder.use_server_memory = not self.responder.use_server_memory
             status = "enabled" if self.responder.use_server_memory else "disabled"
         else:
             status = "unavailable"
-        await interaction.response.send_message(f"Server memory injection is now **{status}**.")
+        await interaction.response.send_message(f"Server memory injection for **{ctx.name}** is now **{status}**.")
 
     @memory_group.command(
         name="toggle_rag",

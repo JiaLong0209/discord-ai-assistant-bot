@@ -29,25 +29,37 @@ class VoiceVoxCog(commands.Cog, name="VoiceVox"):
 
     @app_commands.command(
         name="change_speaker",
-        description="Change the VoiceVox speaker id.",
+        description="Change the VoiceVox speaker id for this server.",
     )
     async def change_speaker(self, interaction: discord.Interaction, speaker_id: int) -> None:
         if not await require_service(interaction, self.voicevox_service, "VoiceVox service"):
             return
         await interaction.response.defer(thinking=True, ephemeral=False)
-        self.voicevox_service.default_speaker = speaker_id
-        await interaction.followup.send(f"VoiceVox speaker changed to {speaker_id}.")
+        guild_id = interaction.guild_id or 0
+        from services.guild_settings_service import resolve_guild_settings
+        gs = resolve_guild_settings(None, self.bot)
+        if gs is not None and guild_id:
+            gs.set(guild_id, "voicevox_speaker", speaker_id)
+        else:
+            self.voicevox_service.default_speaker = speaker_id
+        await interaction.followup.send(f"VoiceVox speaker changed to {speaker_id} for this server.")
 
     @app_commands.command(
         name="reset_speaker",
-        description="Reset the VoiceVox speaker id to the default.",
+        description="Reset this server's VoiceVox speaker id to the default.",
     )
     async def reset_speaker(self, interaction: discord.Interaction) -> None:
         if not await require_service(interaction, self.voicevox_service, "VoiceVox service"):
             return
         await interaction.response.defer(thinking=True, ephemeral=False)
-        self.voicevox_service.default_speaker = self.default_speaker
-        await interaction.followup.send(f"VoiceVox speaker reset to default ({self.default_speaker}).")
+        guild_id = interaction.guild_id or 0
+        from services.guild_settings_service import resolve_guild_settings
+        gs = resolve_guild_settings(None, self.bot)
+        if gs is not None and guild_id:
+            gs.set(guild_id, "voicevox_speaker", None)
+        else:
+            self.voicevox_service.default_speaker = self.default_speaker
+        await interaction.followup.send(f"VoiceVox speaker reset to default ({self.default_speaker}) for this server.")
 
     async def _update_scale_config(
         self,

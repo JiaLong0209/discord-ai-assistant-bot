@@ -32,6 +32,7 @@ from services.backup_service import BackupService
 from services.blacklist_service import BlacklistService
 from services.temp_media_service import TempMediaService
 from services.reaction_trigger_service import ReactionTriggerService
+from services.guild_settings_service import GuildSettingsService
 from services.ai_responder import AIResponder
 from services.voice_playback import VoicePlaybackService
 from services.tools import (
@@ -95,6 +96,7 @@ class AIBot(commands.Bot):
         self.artifact_repository: Optional[ToolArtifactRepository] = None
         self.blacklist_service: Optional[BlacklistService] = None
         self.temp_media_service: Optional[TempMediaService] = None
+        self.guild_settings_service: Optional[GuildSettingsService] = None
 
         # Compatibility aliases for legacy cog access
         self._settings = settings
@@ -229,7 +231,18 @@ async def main() -> None:
         base_dir=settings.memory_dir,
         max_images=settings.max_temp_images,
     )
-    reaction_trigger_service = ReactionTriggerService(base_dir=settings.memory_dir)
+    guild_settings_service = GuildSettingsService(
+        base_dir=settings.memory_dir,
+        defaults={
+            "reaction_triggers_enabled": settings.enable_reaction_triggers,
+            "emoji_mimic_enabled": settings.enable_emoji_mimic,
+        },
+    )
+    reaction_trigger_service = ReactionTriggerService(
+        base_dir=settings.memory_dir,
+        guild_settings=guild_settings_service,
+        default_enabled=settings.enable_reaction_triggers,
+    )
 
     # 4. Construct Bot instance
     bot = AIBot(
@@ -317,12 +330,14 @@ async def main() -> None:
         memory_service=memory_service,
         tool_registry=tool_registry,
         temp_media_service=temp_media_service,
+        guild_settings=guild_settings_service,
     )
     playback_service = VoicePlaybackService(
         bot=bot,
         voicevox_service=voicevox_service,
         backup_service=backup_service,
-        max_len=settings.discord_max_message_len
+        max_len=settings.discord_max_message_len,
+        guild_settings=guild_settings_service,
     )
 
     bot.ai_responder = ai_responder
@@ -330,11 +345,11 @@ async def main() -> None:
     bot.tool_registry = tool_registry
     bot.artifact_repository = artifact_repository
     bot.temp_media_service = temp_media_service
+    bot.guild_settings_service = guild_settings_service
     bot.reaction_trigger_service = reaction_trigger_service
     bot.blacklist_service = blacklist_service
     bot.ai_provider = ai_provider
     bot.history_manager = history_manager
-    bot.blacklist_service = blacklist_service
 
     @bot.event
     async def on_ready() -> None:
@@ -358,12 +373,19 @@ async def main() -> None:
         from services.memory_service import MemoryService
         from services.ai_responder import AIResponder
         from services.voice_playback import VoicePlaybackService
+        from services.guild_settings_service import GuildSettingsService
+        from services.reaction_trigger_service import ReactionTriggerService
         if bot.memory_service:
             bot.memory_service.__class__ = MemoryService
         if bot.ai_responder:
             bot.ai_responder.__class__ = AIResponder
         if bot.playback_service:
             bot.playback_service.__class__ = VoicePlaybackService
+        if getattr(bot, "guild_settings_service", None):
+            bot.guild_settings_service.__class__ = GuildSettingsService
+            bot.guild_settings_service.invalidate_cache()
+        if getattr(bot, "reaction_trigger_service", None):
+            bot.reaction_trigger_service.__class__ = ReactionTriggerService
 
         # 3. Reload cogs
         all_exts = [

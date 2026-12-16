@@ -43,7 +43,8 @@ class Settings:
     discord_safe_send_len: int = 1800
     discord_preview_len: int = 1500
     discord_max_message_len: int = 1900
-    enable_emoji_mimic: bool = True
+    enable_emoji_mimic: bool = False
+    enable_reaction_triggers: bool = False
     ai_temperature: float = 0.0
     midi_analyzer_api_url: str = "http://127.0.0.1:11451"
     midi_analyzer_timeout: float = 300.0
@@ -117,7 +118,8 @@ def get_settings() -> Settings:
     discord_safe_send_len = int(os.getenv("DISCORD_SAFE_SEND_LEN", "1800"))
     discord_preview_len = int(os.getenv("DISCORD_PREVIEW_LEN", "1500"))
     discord_max_message_len = int(os.getenv("DISCORD_MAX_MESSAGE_LEN", "1900"))
-    enable_emoji_mimic = os.getenv("ENABLE_EMOJI_MIMIC", "true").lower() in ("true", "1", "yes")
+    enable_emoji_mimic = os.getenv("ENABLE_EMOJI_MIMIC", "false").lower() in ("true", "1", "yes")
+    enable_reaction_triggers = os.getenv("ENABLE_REACTION_TRIGGERS", "false").lower() in ("true", "1", "yes")
 
     try:
         temp_raw = os.getenv("AI_TEMPERATURE", os.getenv("GEMINI_TEMPERATURE", "0.0"))
@@ -172,6 +174,7 @@ def get_settings() -> Settings:
         discord_preview_len=discord_preview_len,
         discord_max_message_len=discord_max_message_len,
         enable_emoji_mimic=enable_emoji_mimic,
+        enable_reaction_triggers=enable_reaction_triggers,
         ai_temperature=ai_temperature,
         midi_analyzer_api_url=midi_analyzer_api_url,
         midi_analyzer_timeout=midi_analyzer_timeout,

@@ -17,13 +17,19 @@ DEFAULT_TRIGGERS: Dict[str, str] = {
 class ReactionTriggerService:
     """Manages server-wise keyword-to-emoji reaction triggers with JSON persistence."""
 
-    def __init__(self, base_dir: str = "storage/memory") -> None:
+    def __init__(
+        self,
+        base_dir: str = "storage/memory",
+        guild_settings: Optional[Any] = None,
+        default_enabled: bool = False,
+    ) -> None:
         self.base_dir = Path(base_dir)
+        self.guild_settings = guild_settings
+        self.default_enabled = default_enabled
         self._cache: Dict[int, Dict[str, Any]] = {}
 
     def _get_config_path(self, guild_id: int) -> Path:
         guild_dir = self.base_dir / str(guild_id)
-        guild_dir.mkdir(parents=True, exist_ok=True)
         return guild_dir / "reaction_triggers.json"
 
     def get_guild_config(self, guild_id: int) -> Dict[str, Any]:
@@ -37,8 +43,7 @@ class ReactionTriggerService:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, dict):
-                        # Ensure structure
-                        data.setdefault("enabled", True)
+                        data.setdefault("enabled", self.default_enabled)
                         data.setdefault("triggers", dict(DEFAULT_TRIGGERS))
                         self._cache[guild_id] = data
                         return data
@@ -46,15 +51,15 @@ class ReactionTriggerService:
                 logger.warning("Failed to load reaction triggers for guild %s: %s", guild_id, exc)
 
         default_config = {
-            "enabled": True,
+            "enabled": self.default_enabled,
             "triggers": dict(DEFAULT_TRIGGERS),
         }
         self._cache[guild_id] = default_config
-        self._save_guild_config(guild_id, default_config)
         return default_config
 
     def _save_guild_config(self, guild_id: int, config: Dict[str, Any]) -> None:
         path = self._get_config_path(guild_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_suffix(".tmp")
         try:
             with open(temp_path, "w", encoding="utf-8") as f:
@@ -65,15 +70,30 @@ class ReactionTriggerService:
             logger.error("Failed to save reaction triggers for guild %s: %s", guild_id, exc)
 
     def is_enabled(self, guild_id: int) -> bool:
-        """Check if keyword reactions are enabled for this server."""
-        cfg = self.get_guild_config(guild_id)
-        return bool(cfg.get("enabled", True))
+        """Check if keyword reactions are enabled for this server.
+
+        Precedence:
+        1. Explicit `reaction_triggers_enabled` override in `settings.json` (GuildSettingsService)
+        2. Existing `reaction_triggers.json` `"enabled"` field on disk (legacy compatibility)
+        3. Service `default_enabled` (False by default)
+        """
+        if self.guild_settings is not None and self.guild_settings.has_override(guild_id, "reaction_triggers_enabled"):
+            return bool(self.guild_settings.get(guild_id, "reaction_triggers_enabled", self.default_enabled))
+
+        path = self._get_config_path(guild_id)
+        if guild_id in self._cache or path.exists():
+            cfg = self.get_guild_config(guild_id)
+            return bool(cfg.get("enabled", self.default_enabled))
+
+        return self.default_enabled
 
     def set_enabled(self, guild_id: int, enabled: bool) -> None:
-        """Enable or disable keyword reactions for this server."""
+        """Enable or disable keyword reactions for this server (synced with settings.json)."""
         cfg = self.get_guild_config(guild_id)
         cfg["enabled"] = enabled
         self._save_guild_config(guild_id, cfg)
+        if self.guild_settings is not None:
+            self.guild_settings.set(guild_id, "reaction_triggers_enabled", enabled)
 
     def get_triggers(self, guild_id: int) -> Dict[str, str]:
         """Return all keyword triggers for this server."""

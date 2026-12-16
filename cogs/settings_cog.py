@@ -33,55 +33,79 @@ class SettingsCog(commands.Cog, name="Settings"):
         self.listen_all_messages = False
         self.mention_user = True
 
+    def _get_guild_settings(self):
+        from services.guild_settings_service import resolve_guild_settings
+        return resolve_guild_settings(None, self.bot)
+
     @app_commands.command(
         name="change_system_prompt",
-        description="Change the AI system prompt/persona.",
+        description="Change the AI system prompt/persona for this server.",
     )
     async def change_system_prompt(self, interaction: discord.Interaction, prompt: str) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
-        self.responder.ai_provider.system_prompt = prompt
-        await interaction.followup.send(f"System prompt updated:\n`{prompt}`")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            gs.set(ctx.id, "system_prompt", prompt)
+            await interaction.followup.send(f"System prompt updated for **{ctx.name}** (saved to `settings.json`):\n`{prompt}`")
+        else:
+            self.responder.ai_provider.system_prompt = prompt
+            await interaction.followup.send(f"System prompt updated:\n`{prompt}`")
 
     @app_commands.command(
         name="reset_system_prompt",
-        description="Reset the AI system prompt/persona to the default value.",
+        description="Reset this server's AI system prompt/persona to the default value.",
     )
     async def reset_system_prompt(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
-        settings = getattr(self.bot, "_settings", None)
-        default_prompt = settings.system_prompt if settings else ""
-        self.responder.ai_provider.system_prompt = default_prompt
-        await interaction.followup.send("System prompt reset to default.")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            gs.set(ctx.id, "system_prompt", None)
+            await interaction.followup.send(f"System prompt for **{ctx.name}** reset to default.")
+        else:
+            settings = getattr(self.bot, "_settings", None)
+            default_prompt = settings.system_prompt if settings else ""
+            self.responder.ai_provider.system_prompt = default_prompt
+            await interaction.followup.send("System prompt reset to default.")
 
     @app_commands.command(
         name="change_temperature",
-        description="Change AI sampling temperature (0.0 to 2.0). 0.0 is strict/factual with zero hallucination.",
+        description="Change AI sampling temperature for this server (0.0 to 2.0).",
     )
     @app_commands.describe(temperature="Sampling temperature, e.g. 0.0 (deterministic/strict) or 0.7 (creative).")
     async def change_temperature(self, interaction: discord.Interaction, temperature: float) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
+        ctx = GuildContext.from_interaction(interaction)
         clamped = max(0.0, min(float(temperature), 2.0))
-        self.responder.ai_provider.temperature = clamped
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            gs.set(ctx.id, "ai_temperature", clamped)
+        else:
+            self.responder.ai_provider.temperature = clamped
         await interaction.followup.send(
-            f"🌡️ AI Temperature updated to **`{clamped:.2f}`**.\n"
+            f"🌡️ AI Temperature for **{ctx.name}** updated to **`{clamped:.2f}`**.\n"
             f"- `0.00` ~ `0.10`: Deterministic, strict fact-checking, zero hallucination.\n"
             f"- `0.70` ~ `1.00`: Creative, varied responses."
         )
 
     @app_commands.command(
         name="show_temperature",
-        description="Display current AI sampling temperature.",
+        description="Display current AI sampling temperature for this server.",
     )
     async def show_temperature(self, interaction: discord.Interaction) -> None:
-        temp = getattr(self.responder.ai_provider, "temperature", 0.0)
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        default_temp = getattr(self.responder.ai_provider, "temperature", 0.0)
+        temp = float(gs.get(ctx.id, "ai_temperature", default_temp)) if (gs is not None and ctx.id) else default_temp
         await interaction.response.send_message(
-            f"🌡️ Current AI Temperature: **`{temp:.2f}`**",
+            f"🌡️ Current AI Temperature for **{ctx.name}**: **`{temp:.2f}`**",
             ephemeral=True
         )
 
     @app_commands.command(
         name="change_model",
-        description="Change the active AI model.",
+        description="Change the active AI model for this server.",
     )
     @app_commands.describe(model="Select an AI model to use.")
     @app_commands.choices(
@@ -96,8 +120,13 @@ class SettingsCog(commands.Cog, name="Settings"):
         model: app_commands.Choice[str]
     ) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
-        self.responder.ai_provider.model_name = model.value
-        await interaction.followup.send(f"AI model changed to **{model.name}** (`{model.value}`).")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            gs.set(ctx.id, "ai_model", model.value)
+        else:
+            self.responder.ai_provider.model_name = model.value
+        await interaction.followup.send(f"AI model for **{ctx.name}** changed to **{model.name}** (`{model.value}`).")
 
     @app_commands.command(
         name="change_gemini_model",
@@ -119,13 +148,18 @@ class SettingsCog(commands.Cog, name="Settings"):
 
     @app_commands.command(
         name="set_history_length",
-        description="Set how many recent messages to remember (1 to 50).",
+        description="Set how many recent messages to remember for this server (1 to 50).",
     )
     async def set_history_length(self, interaction: discord.Interaction, length: int) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
+        ctx = GuildContext.from_interaction(interaction)
         if 1 <= length <= 50:
-            self.responder.history_manager.latest_n = length
-            await interaction.followup.send(f"History length set to **{length}**.")
+            gs = self._get_guild_settings()
+            if gs is not None and ctx.id:
+                gs.set(ctx.id, "history_length", length)
+            else:
+                self.responder.history_manager.latest_n = length
+            await interaction.followup.send(f"History length for **{ctx.name}** set to **{length}**.")
         else:
             await interaction.followup.send("Please provide a number between 1 and 50.")
 
@@ -166,45 +200,116 @@ class SettingsCog(commands.Cog, name="Settings"):
 
     @app_commands.command(
         name="reset_all",
-        description="Reset history, temp_history.json, system prompt, VoiceVox config, and speaker to defaults.",
+        description="Reset this server's history, settings.json overrides, prompt, and VoiceVox speaker to defaults.",
     )
     async def reset_all(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(thinking=True, ephemeral=False)
         ctx = GuildContext.from_interaction(interaction)
         self.responder.history_manager.clear_history(ctx.id)
 
-        settings = getattr(self.bot, "_settings", None)
-        if settings:
-            self.responder.ai_provider.system_prompt = settings.system_prompt or ""
-            if self.voicevox_service:
-                self.voicevox_service.default_speaker = settings.voicevox_speaker
-                self.voicevox_service.voicevox_config.reset_to_default()
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            gs.reset(ctx.id)
+        else:
+            settings = getattr(self.bot, "_settings", None)
+            if settings:
+                self.responder.ai_provider.system_prompt = settings.system_prompt or ""
+                if self.voicevox_service:
+                    self.voicevox_service.default_speaker = settings.voicevox_speaker
+                    self.voicevox_service.voicevox_config.reset_to_default()
 
-        await interaction.followup.send("🔄 All configurations and temporary history have been reset to default values.")
+        await interaction.followup.send(
+            f"🔄 All per-server configurations (`settings.json`) and temporary history for **{ctx.name}** have been reset to defaults."
+        )
 
-    @app_commands.command(name="toggle_mention", description="Toggle whether AI mentions the user in replies.")
+    @app_commands.command(name="toggle_mention", description="Toggle whether AI mentions the user in replies for this server.")
     async def toggle_mention(self, interaction: discord.Interaction) -> None:
-        self.mention_user = not self.mention_user
-        status = "mention users" if self.mention_user else "not mention users"
-        await interaction.response.send_message(f"AI will now **{status}** in replies.")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            new_val = gs.toggle(ctx.id, "mention_user", fallback=self.mention_user)
+        else:
+            self.mention_user = not self.mention_user
+            new_val = self.mention_user
+        status = "mention users" if new_val else "not mention users"
+        await interaction.response.send_message(f"AI in **{ctx.name}** will now **{status}** in replies.")
 
-    @app_commands.command(name="toggle_listen", description="Toggle AI to listen to all messages or only mentions.")
+    @app_commands.command(name="toggle_listen", description="Toggle AI to listen to all messages or only mentions for this server.")
     async def toggle_listen(self, interaction: discord.Interaction) -> None:
-        self.listen_all_messages = not self.listen_all_messages
-        status = "all messages" if self.listen_all_messages else "only mentions"
-        await interaction.response.send_message(f"AI will now listen to **{status}**.")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            new_val = gs.toggle(ctx.id, "listen_all_messages", fallback=self.listen_all_messages)
+        else:
+            self.listen_all_messages = not self.listen_all_messages
+            new_val = self.listen_all_messages
+        status = "all messages" if new_val else "only mentions"
+        await interaction.response.send_message(f"AI in **{ctx.name}** will now listen to **{status}**.")
 
-    @app_commands.command(name="toggle_backup_audio", description="Toggle whether AI saves generated audio files.")
+    @app_commands.command(name="toggle_backup_audio", description="Toggle whether AI saves generated audio files for this server.")
     async def toggle_backup_audio(self, interaction: discord.Interaction) -> None:
-        self.playback_service.backup_audio = not self.playback_service.backup_audio
-        status = "enabled" if self.playback_service.backup_audio else "disabled"
-        await interaction.response.send_message(f"Audio backup is now **{status}**.")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            new_val = gs.toggle(ctx.id, "backup_audio", fallback=self.playback_service.backup_audio)
+        else:
+            self.playback_service.backup_audio = not self.playback_service.backup_audio
+            new_val = self.playback_service.backup_audio
+        status = "enabled" if new_val else "disabled"
+        await interaction.response.send_message(f"Audio backup for **{ctx.name}** is now **{status}**.")
 
-    @app_commands.command(name="toggle_backup_text", description="Toggle whether AI saves generated text files.")
+    @app_commands.command(name="toggle_backup_text", description="Toggle whether AI saves generated text files for this server.")
     async def toggle_backup_text(self, interaction: discord.Interaction) -> None:
-        self.playback_service.backup_text = not self.playback_service.backup_text
-        status = "enabled" if self.playback_service.backup_text else "disabled"
-        await interaction.response.send_message(f"Text backup is now **{status}**.")
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is not None and ctx.id:
+            new_val = gs.toggle(ctx.id, "backup_text", fallback=self.playback_service.backup_text)
+        else:
+            self.playback_service.backup_text = not self.playback_service.backup_text
+            new_val = self.playback_service.backup_text
+        status = "enabled" if new_val else "disabled"
+        await interaction.response.send_message(f"Text backup for **{ctx.name}** is now **{status}**.")
+
+    @app_commands.command(name="guild_settings", description="Show all active per-server settings (settings.json) for this server.")
+    async def guild_settings_command(self, interaction: discord.Interaction) -> None:
+        ctx = GuildContext.from_interaction(interaction)
+        gs = self._get_guild_settings()
+        if gs is None:
+            await interaction.response.send_message("⚠️ GuildSettingsService is not initialized.", ephemeral=True)
+            return
+
+        effective = gs.get_all(ctx.id)
+        overrides = gs.get_overrides(ctx.id)
+        trigger_svc = getattr(self.bot, "reaction_trigger_service", None)
+        rt_enabled = trigger_svc.is_enabled(ctx.id) if trigger_svc else bool(effective.get("reaction_triggers_enabled", False))
+
+        def _tag(k: str) -> str:
+            return " *(自訂)*" if k in overrides else " *(預設)*"
+
+        def _fmt_bool(v: bool) -> str:
+            return "🟢 ON" if v else "🔴 OFF"
+
+        active_model = effective.get("ai_model") or self.responder.ai_provider.model_name
+        active_temp = effective.get("ai_temperature") if effective.get("ai_temperature") is not None else self.responder.ai_provider.temperature
+        active_hist = effective.get("history_length") or self.responder.history_manager.latest_n
+        active_spk = effective.get("voicevox_speaker") or (self.voicevox_service.default_speaker if self.voicevox_service else "N/A")
+        prompt_status = "自訂 Prompt" if "system_prompt" in overrides else "預設檔案"
+
+        lines = [
+            f"⚙️ **伺服器獨立設定：`{ctx.name}`** (`storage/memory/{ctx.id}/settings.json`)",
+            f"- **關鍵字表情反應 (`reaction_triggers_enabled`)**：{_fmt_bool(rt_enabled)}{_tag('reaction_triggers_enabled')}",
+            f"- **LLM 表情模仿 (`emoji_mimic_enabled`)**：{_fmt_bool(bool(effective.get('emoji_mimic_enabled', False)))}{_tag('emoji_mimic_enabled')}",
+            f"- **伺服器記憶注入 (`use_server_memory`)**：{_fmt_bool(bool(effective.get('use_server_memory', True)))}{_tag('use_server_memory')}",
+            f"- **監聽所有訊息 (`listen_all_messages`)**：{_fmt_bool(bool(effective.get('listen_all_messages', False)))}{_tag('listen_all_messages')}",
+            f"- **回覆 @提及 (`mention_user`)**：{_fmt_bool(bool(effective.get('mention_user', True)))}{_tag('mention_user')}",
+            f"- **文字／音訊備份**：Text {_fmt_bool(bool(effective.get('backup_text', True)))} | Audio {_fmt_bool(bool(effective.get('backup_audio', True)))}",
+            f"- **AI 模型 (`ai_model`)**：`{active_model}`{_tag('ai_model')}",
+            f"- **溫度 (`ai_temperature`)**：`{float(active_temp):.2f}`{_tag('ai_temperature')}",
+            f"- **對話歷史長度 (`history_length`)**：`{active_hist}`{_tag('history_length')}",
+            f"- **系統人設 (`system_prompt`)**：{prompt_status}",
+            f"- **VOICEVOX 角色 (`voicevox_speaker`)**：`{active_spk}`{_tag('voicevox_speaker')}",
+        ]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     @app_commands.command(
         name="reload",
@@ -249,12 +354,19 @@ class SettingsCog(commands.Cog, name="Settings"):
         from services.memory_service import MemoryService
         from services.ai_responder import AIResponder
         from services.voice_playback import VoicePlaybackService
+        from services.guild_settings_service import GuildSettingsService
+        from services.reaction_trigger_service import ReactionTriggerService
         if getattr(self.bot, "memory_service", None):
             self.bot.memory_service.__class__ = MemoryService
         if getattr(self.bot, "ai_responder", None):
             self.bot.ai_responder.__class__ = AIResponder
         if getattr(self.bot, "playback_service", None):
             self.bot.playback_service.__class__ = VoicePlaybackService
+        if getattr(self.bot, "guild_settings_service", None):
+            self.bot.guild_settings_service.__class__ = GuildSettingsService
+            self.bot.guild_settings_service.invalidate_cache()
+        if getattr(self.bot, "reaction_trigger_service", None):
+            self.bot.reaction_trigger_service.__class__ = ReactionTriggerService
 
         all_cogs = [
             "chat_cog",
@@ -263,6 +375,9 @@ class SettingsCog(commands.Cog, name="Settings"):
             "memory_cog",
             "settings_cog",
             "tools_cog",
+            "reaction_cog",
+            "blacklist_cog",
+            "music_cog",
         ]
         to_reload = all_cogs if target == "all" else [target]
         reloaded = []
@@ -397,6 +512,7 @@ class SettingsCog(commands.Cog, name="Settings"):
                 "• `/toggle_emoji_mimic` - 切換 AI 是否根據對話內容自律添加 Emoji 表情\n"
                 "• `/toggle_backup_audio` - 切換語音檔案備份開關\n"
                 "• `/toggle_backup_text` - 切換對話文字備份開關\n"
+                "• `/guild_settings` - 查看此伺服器的所有獨立設定 (`settings.json`)\n"
                 "• `/help` - 顯示本指令清單"
             ),
             inline=False

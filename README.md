@@ -58,12 +58,17 @@
   - Visual understanding via `/imginfo` for image analysis and descriptions.
   - Grammar and tone editor via `/fix_grammar` supporting Japanese, Traditional Chinese, and English.
 
-- 🎬 **Multimodal Video Understanding & Default Subtitle Co-Analysis (`/video_analysis`)**:
-  - Leverages Gemini 3.5 Flash Lite (500 RPD quota) for native multimodal video understanding (visual OCR, UI buttons, actions, and audio cues) with zero local bandwidth consumption.
-  - **Subtitles Analyzed Together by Default**: Automatically fetches and injects full timestamped transcripts (up to 300,000 characters) across 100% of the video duration (00:00 to the very last second), eliminating half-video truncation and providing granular timeline depth.
-  - Supports YouTube URLs, local video files, and Discord video attachments (.mp4, .webm, .mov).
+- 🎬 **Multimodal Video Understanding & Resilient Subtitle Co-Analysis (`/video_analysis`)**:
+  - Leverages Gemini 3.5 Flash Lite (500 RPD quota, 360s timeout with automatic 504 retry) for native multimodal video understanding (visual OCR, UI buttons, actions, and audio cues) with zero local bandwidth consumption.
+  - **Subtitles Analyzed Together by Default with `yt-dlp` Fallback**: Automatically fetches full timestamped transcripts (up to 300,000 characters, 00:00 to the very last second) via `youtube-transcript-api` (15s fail-fast timeout) and seamlessly falls back to `yt-dlp` (`json3`/`vtt`, optional `YOUTUBE_PROXY_URL` / `YOUTUBE_COOKIES_BROWSER`) when YouTube throttles or blocks IPs.
+  - Supports YouTube URLs, local video files, and Discord video attachments (`.mp4`, `.webm`, `.mov`), plus `force_refresh` re-analysis and automatic stale/error cache invalidation.
   - Optional `fast_transcript_only` mode for instantaneous subtitle extraction.
   - **Zero String Pattern Matching & Gemini Semantic Routing**: Pre-enriches video metadata (oEmbed title & channel) so Gemini makes intelligent function calling decisions, preventing vlogs or gameplay videos from ever misrouting to audio-to-MIDI transcription.
+
+- 🎼 **Conservatory-Grade Music & MIDI Analysis (`/music_analysis`, `/midi_analysis`)**:
+  - End-to-end Audio/YouTube → quantized MIDI transcription (via AudioMIDI Studio) + symbolic Music21 & OmniLLM-Muse theory analysis (`gemini-3.5-flash-lite`, 300s timeout).
+  - Enforces **complete measure-by-measure & phrase-by-phrase chord progressions** (chord symbols, Roman numerals, inversions, bass lines) and **formal phrase classification** (`Sentence`, `Parallel/Contrasting/Double Period`, `Phrase Group`, `Phrase Chain`) with cadence tagging (`PAC / IAC / HC / DC / PC`).
+  - **Strict Anti-Hallucination Guard**: If the MIDI theory engine fails or times out, error outputs are never cached or wrapped as valid reports—the AI is explicitly blocked from guessing keys or fabricating chord progressions while still attaching the transcribed MIDI file.
 
 - ⚡ **Real-Time Tool Progression & Anti-429 Progress Bars (`DiscordProgressReporter`)**:
   - Live Unicode progress bars (`[██████░░░░] 60.0%`) for all external tools (`web_search`, `fetch_url`, `video_analysis`, `image_search`, `crawl_images`, `python_interpreter`, `music_analysis`).
@@ -74,11 +79,13 @@
   - 4-layer runtime intercept for Matplotlib preventing missing CJK character tofu blocks (`□□□□`) by enforcing `Noto Sans CJK TC` and `WenQuanYi Zen Hei`.
   - Mandatory requirement for authoritative data citations and clickable Markdown source URLs.
 
-- 🚀 **High-Token Multi-Tool Synthesis (`max_output_tokens=16384` ~ `65536`)**:
-  - Configurable high-token generation budget within the 250K TPM ceiling, ensuring that parallel multi-tool executions are fully synthesized into comprehensive final responses without truncation.
+- 🚀 **Zero-Compression Full Fidelity & Proactive Expansion (`max_output_tokens=16384` ~ `65536`)**:
+  - Enforces a **Zero-Compression & Proactive Expansion Protocol** across all analytical tools (single-tool and multi-tool alike), preserving 100% of timelines, chord tables, and technical breakdowns while proactively elaborating on underlying theory and DAW workflows.
+  - Full auto-chunking via `VoicePlaybackService.split_content` across Slash Commands (`/video_analysis`, `/search`, `/browse`, `/recall`, `/imginfo`, `/fix_grammar`) with automatic stripping of internal AI directives before Discord output—zero hard 1,900-char mid-sentence cutoffs.
 
-- 🧱 **SOLID & Modular Codebase**:
-  - Decoupled into specialized Cogs (`ChatCog`, `VoiceCog`, `VoiceVoxCog`, `MemoryCog`, `SettingsCog`).
+- 🔒 **Operational Safety & SOLID Modularity**:
+  - **Per-Token Single-Instance Lock (`fcntl.flock`)**: Prevents accidentally launching duplicate processes of the same Discord bot token (eliminating double tool runs and double token spend) while allowing multiple distinct persona bots to run side-by-side.
+  - Decoupled into specialized Cogs (`ChatCog`, `VoiceCog`, `VoiceVoxCog`, `MemoryCog`, `SettingsCog`, `ToolsCog`, `MusicCog`, `ReactionCog`, `BlacklistCog`).
   - Encapsulated Discord context helpers (`GuildContext`) and service prerequisite guards (`require_service`).
 
 ---
@@ -104,8 +111,9 @@
 | `/video_analysis` | `[url]`, `[video_file]`, `[prompt]`, `[fast_transcript_only]` | Multimodal vision & audio video understanding (YouTube or video file upload) with timestamps and optional fast subtitle mode. |
 | `/image_search` | `query: str`, `[limit: int]` | Search real reference images and pose materials directly. |
 | `/crawl_images` | `url: str`, `[max_images: int]`| Crawl high-resolution images embedded directly in a webpage. |
-| `/recall` | `[query: str]`, `[key: str]` | Search past external tool execution outputs and records. |
+| `/recall` | `[query: str]`, `[key: str]` | Search past external tool execution outputs and records (auto-chunked for full output). |
 | `/tool_artifacts` | `[limit: int]` | List recent tool execution entries and keys. |
+| `/data_analysis` | `query: str`, `[file]` | Run statistical calculations and Matplotlib chart generation in the CJK-safe sandboxed Python interpreter. |
 
 ---
 
@@ -242,8 +250,17 @@ cp .env_template .env
 | `MEMORY_MAX_CHARS` | Optional | `200000` | Safety character limit for `memory.md` on disk. |
 | `DISCORD_SAFE_SEND_LEN` | Optional | `1800` | Threshold length before attaching text as a file. |
 | `DISCORD_PREVIEW_LEN` | Optional | `1500` | Preview snippet length when attaching long messages. |
-| `DISCORD_MAX_MESSAGE_LEN` | Optional | `1900` | Hard cap for chat/TTS message generation. |
+| `DISCORD_MAX_MESSAGE_LEN` | Optional | `1900` | Per-chunk length cap used by auto-splitting (`split_content`) for multi-message Discord delivery. |
 | `BACKUP_DIR` | Optional | `storage/backup` | Directory where audio (MP3) and text logs are saved. |
+| `VIDEO_ANALYSIS_MODEL` | Optional | `gemini-3.5-flash-lite` | Model used for multimodal YouTube/local video analysis (360s timeout with 504 retry). |
+| `AI_MAX_OUTPUT_TOKENS` | Optional | `16384` | Output token budget for long-form synthesis & full-fidelity reports (up to `65536`). |
+| `MIDI_ANALYZER_API_URL` | Optional | `http://127.0.0.1:11451` | REST API base URL of the local OmniLLM-Muse (`llm-midi-analyzer`) server. |
+| `MIDI_ANALYZER_TIMEOUT` | Optional | `300.0` | Timeout in seconds when waiting for MIDI symbolic & harmonic report generation. |
+| `MIDI_ANALYZER_MODEL` | Optional | `gemini-3.5-flash-lite` | Gemini model requested for OmniLLM-Muse harmonic & phrase classification reports. |
+| `AUDIOMIDI_API_URL` | Optional | `http://127.0.0.1:19198` | REST API base URL of the AudioMIDI Studio transcription & download server. |
+| `AUDIOMIDI_TIMEOUT` | Optional | `300.0` | Timeout in seconds for Audio-to-MIDI transcription / YouTube downloads. |
+| `YOUTUBE_PROXY_URL` | Optional | — | Optional HTTP/HTTPS proxy URL for `youtube-transcript-api` and `yt-dlp` subtitle fallback. |
+| `YOUTUBE_COOKIES_BROWSER` | Optional | — | Optional browser name (e.g., `firefox`, `chrome`) passed to `yt-dlp` for cookie-authenticated subtitles. |
 
 ---
 
@@ -284,9 +301,13 @@ poetry run pytest -v
 The codebase is built around **SOLID Principles** and documented in detail in [`SKILL.md`](./SKILL.md):
 
 ```text
-├── bot.py                        # Strongly-typed AIBot(commands.Bot) & extension loader
+├── bot.py                        # Strongly-typed AIBot(commands.Bot), per-token flock lock & extension loader
 ├── cogs/                         # Modular Discord Cogs (SRP)
 │   ├── chat_cog.py               # AI Chat, Image info, Grammar fix, Message listener
+│   ├── tools_cog.py              # /search, /browse, /video_analysis, /image_search, /recall, /data_analysis
+│   ├── music_cog.py              # /music_to_midi, /music_analysis, /midi_analysis, /youtube_download
+│   ├── reaction_cog.py           # Contextual emoji mimicry & per-server keyword reaction triggers
+│   ├── blacklist_cog.py          # User/keyword ignore blacklist management
 │   ├── voice_cog.py              # Voice channel connection & spoken replies
 │   ├── voicevox_cog.py           # VoiceVox audio parameter configurations
 │   ├── memory_cog.py             # Server persistent memory.md commands
@@ -295,9 +316,16 @@ The codebase is built around **SOLID Principles** and documented in detail in [`
 ├── services/                     # Domain Logic Layer
 │   ├── providers/                # Strategy & Factory Pattern for LLM providers
 │   │   ├── base.py               # BaseAIProvider abstract interface
-│   │   ├── gemini_provider.py    # Google Gemini provider
+│   │   ├── gemini_provider.py    # Google Gemini provider (Zero-Compression & Proactive Expansion Protocol)
 │   │   └── factory.py            # AIProviderFactory registry
-│   ├── voice_playback.py         # VoicePlaybackService (Synthesis + E2EE Voice Stream)
+│   ├── tools/                    # Autonomous Function-Calling Tools
+│   │   ├── video_analysis_tool.py # Multimodal video + subtitle co-analysis & cache validation
+│   │   ├── youtube_tool.py       # youtube-transcript-api (15s timeout) + yt-dlp subtitle fallback
+│   │   ├── music_analysis_tool.py # Audio-to-MIDI + OmniLLM-Muse pipeline w/ anti-hallucination guard
+│   │   ├── midi_analysis_tool.py # Symbolic MIDI harmonic & phrase classification client
+│   │   ├── python_interpreter_tool.py # Sandboxed Python execution with CJK Matplotlib guard
+│   │   └── progress_reporter.py  # Rate-limited live Unicode progress bar reporter
+│   ├── voice_playback.py         # VoicePlaybackService (Synthesis, E2EE Voice, auto-chunking & directive stripping)
 │   ├── memory_service.py         # MemoryService (storage/memory/<guild_id>/memory.md)
 │   ├── chat_history.py           # In-memory rolling conversation history
 │   ├── backup_service.py         # BackupService (Realtime MP3 compression)

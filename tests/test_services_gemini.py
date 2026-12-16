@@ -142,6 +142,107 @@ def test_acquire_instance_lock_prevents_duplicate():
             lock_a.close()
 
 
+def test_clean_latex_preserves_html_critical_directive_comments():
+    from utils.text import clean_latex_to_plain_text
+    from services.voice_playback import VoicePlaybackService
+
+    report = (
+        "<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100% of this report. DO NOT use $...$. -->\n\n"
+        "### 🎵 Report\nKey: $g\\sharp$ minor"
+    )
+    cleaned_latex = clean_latex_to_plain_text(report)
+    # Must NOT mangle '<!--' into '<!–' or truncate at '%'
+    assert cleaned_latex.startswith("<!-- [CRITICAL INSTRUCTION FOR AI]: You MUST preserve 100%")
+    assert "-->" in cleaned_latex
+    # And VoicePlaybackService must cleanly strip it for Discord display
+    final_discord = VoicePlaybackService.strip_internal_directives(cleaned_latex)
+    assert "CRITICAL INSTRUCTION" not in final_discord
+    assert final_discord.startswith("### 🎵 Report")
+
+
+def test_convert_history_strips_tool_prefixes_from_model_turns():
+    service = GeminiService(api_key="fake-key", model_text="gemini-3.5-flash-lite")
+    history = [
+        {"role": "user", "content": "analyze this"},
+        {
+            "role": "assistant",
+            "content": "[time: 2026/12/17 04:47:34] [Tool: music_analysis -> url=https://youtu.be/abc]\n\n### Report",
+        },
+    ]
+    formatted = service.convert_history_to_gemini_format(history)
+    assert len(formatted) == 2
+    model_text = formatted[1]["parts"][0]["text"]
+    assert "[Tool:" not in model_text
+    assert "### Report" in model_text
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_rejects_fake_tool_text_and_forces_real_call():
+    from unittest.mock import AsyncMock, patch
+    from services.providers.gemini_provider import GeminiProvider
+
+    provider = GeminiProvider(api_key="fake-key")
+    mock_model = MagicMock()
+
+    # Round 1: Model fakes a [Tool: music_analysis -> ...] text reply with NO function_call
+    fake_part = MagicMock()
+    fake_part.thought = False
+    fake_part.function_call = None
+    fake_part.text = "[Tool: music_analysis -> url=https://youtu.be/abc]\n\n### 🎵 音樂綜合分析報告：Fake C minor"
+    round1_resp = MagicMock()
+    round1_cand = MagicMock()
+    round1_cand.content = MagicMock(parts=[fake_part])
+    round1_resp.candidates = [round1_cand]
+    round1_resp.text = fake_part.text
+    round1_resp.usage_metadata = MagicMock(prompt_token_count=10, candidates_token_count=20, total_token_count=30)
+
+    # Round 2 (forced retry): Model actually invokes music_analysis via function calling
+    real_fc = MagicMock()
+    real_fc.name = "music_analysis"
+    real_fc.args = {"url": "https://youtu.be/abc"}
+    real_fc_part = MagicMock()
+    real_fc_part.thought = False
+    real_fc_part.function_call = real_fc
+    real_fc_part.text = ""
+    round2_resp = MagicMock()
+    round2_cand = MagicMock()
+    round2_cand.content = MagicMock(parts=[real_fc_part])
+    round2_resp.candidates = [round2_cand]
+    round2_resp.usage_metadata = MagicMock(prompt_token_count=20, candidates_token_count=15, total_token_count=35)
+
+    # Round 3: Final synthesis from real tool output
+    final_part = MagicMock()
+    final_part.thought = False
+    final_part.function_call = None
+    final_part.text = "Real G# minor harmonic analysis"
+    round3_resp = MagicMock()
+    round3_cand = MagicMock()
+    round3_cand.content = MagicMock(parts=[final_part])
+    round3_resp.candidates = [round3_cand]
+    round3_resp.text = final_part.text
+    round3_resp.usage_metadata = MagicMock(prompt_token_count=30, candidates_token_count=40, total_token_count=70)
+
+    mock_model.generate_content.side_effect = [round1_resp, round2_resp, round3_resp]
+
+    mock_registry = MagicMock()
+    mock_registry.execute = AsyncMock(return_value="Real G# minor Music21 report")
+    mock_spec = MagicMock()
+    mock_spec.name = "music_analysis"
+    mock_registry.get_tools_spec.return_value = [mock_spec]
+
+    with patch.object(provider, "_get_model", return_value=mock_model):
+        ans = await provider.ask_with_history(
+            history=[],
+            user_message="yoshitaka: 我是說用 music analysis !",
+            tool_registry=mock_registry,
+        )
+
+    assert ans == "Real G# minor harmonic analysis"
+    mock_registry.execute.assert_awaited_once()
+    assert mock_model.generate_content.call_count == 3
+
+
+
 
 
 

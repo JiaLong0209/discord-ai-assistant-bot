@@ -42,12 +42,14 @@ class VoicePlaybackService:
         """Strip internal AI-only HTML directive comments before displaying to Discord users."""
         if not text:
             return ""
-        return re.sub(
+        text = re.sub(
             r"<!--\s*\[CRITICAL[^\]]*INSTRUCTION FOR AI\][\s\S]*?-->\s*",
             "",
             text,
             flags=re.IGNORECASE,
-        ).strip()
+        )
+        text = re.sub(r"(?m)^<!–\s*\[CRITICAL[^\n]*\n*", "", text, flags=re.IGNORECASE)
+        return text.strip()
 
     @staticmethod
     def split_content(content: str, max_chunk_len: int = 1850) -> list[str]:

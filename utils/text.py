@@ -87,6 +87,11 @@ def clean_latex_to_plain_text(text: str) -> str:
     processed_lines = []
 
     for line in lines:
+        # Preserve internal HTML directive comments verbatim (pylatexenc turns '--' into '–' and strips '%' as LaTeX comments)
+        if line.lstrip().startswith("<!--"):
+            processed_lines.append(line)
+            continue
+
         # Preserve Markdown table formatting rows (e.g., | :--- | :--- |) without mangling hyphens
         if re.match(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$", line):
             processed_lines.append(line)

@@ -222,11 +222,13 @@ class GeminiProvider(BaseAIProvider):
         if not text:
             return ""
 
-        # 1. Strip tool prefix e.g. @user [Tool: crawl_images ...] ->
-        text = re.sub(r"^(?:@\S+\s*)?\[Tool:[\s\S]*?\](?:\s*->\s*)?", "", text).strip()
+        # 1. Strip leaked time tags and fake/internal tool prefixes e.g. [time: ...] @user [Tool: music_analysis -> ...]
+        text = re.sub(r"^(?:\[time:[^\]]*\]\s*)+", "", text).strip()
+        text = re.sub(r"^(?:@\S+\s*)?(?:---\s*)?\[Tool:[\s\S]*?\](?:\s*->\s*)?", "", text, flags=re.IGNORECASE).strip()
 
-        # 1b. Strip any leaked HTML critical directives or echoed system-prompt rules
+        # 1b. Strip any leaked HTML critical directives (including pylatexenc-mangled <!– variants) or echoed system-prompt rules
         text = re.sub(r"<!--\s*\[CRITICAL[^\]]*INSTRUCTION FOR AI\][\s\S]*?-->\s*", "", text, flags=re.IGNORECASE).strip()
+        text = re.sub(r"^<!–\s*\[CRITICAL[^\n]*\n*", "", text, flags=re.IGNORECASE).strip()
         text = re.sub(
             r"^(?:分析本体は一切削らず[^\n]*?(?:回答すること|出力すること)[！!]?\s*(?:---\s*)?)+",
             "",
@@ -310,6 +312,18 @@ class GeminiProvider(BaseAIProvider):
             if not content:
                 continue
 
+            # Never expose synthetic "[Tool: ...]" prefixes in model history,
+            # otherwise Gemini learns to imitate "[Tool: ...]" as plain text instead of calling functions.
+            if role == "model":
+                content = re.sub(
+                    r"^(\[time:[^\]]*\]\s*)?\[Tool:[^\]]*\](?:\s*->\s*)?\s*",
+                    r"\1",
+                    content,
+                    flags=re.IGNORECASE,
+                ).strip()
+                if not content:
+                    continue
+
             if gemini_history and gemini_history[-1]["role"] == role:
                 gemini_history[-1]["parts"][0]["text"] += f"\n{content}"
             else:
@@ -378,9 +392,65 @@ class GeminiProvider(BaseAIProvider):
             ]
 
             if not function_calls:
-                # Anti-hallucination guard: if model outputted unverified image URLs, sandbox file links, or tool promises without executing tools
+                # Anti-hallucination guard: if model faked tool text, unverified image URLs, sandbox file links, or tool promises without executing tools
                 if rounds == 1 and not executed_tool_summaries:
+                    raw_uncleaned = "".join(
+                        getattr(p, "text", "") for p in parts if not getattr(p, "thought", False)
+                    ).strip() or (getattr(response, "text", "") or "").strip()
                     raw_text = self.extract_clean_text(response)
+                    user_lower = (user_message or "").lower()
+
+                    has_fake_tool_syntax = bool(re.search(r"\[Tool:\s*[a-z_]+", raw_uncleaned, re.IGNORECASE))
+                    has_fake_music_report = any(
+                        term in raw_uncleaned
+                        for term in (
+                            "OmniLLM-Muse",
+                            "MuScriptor",
+                            "音樂綜合分析報告",
+                            "MIDI 深度樂理分析報告",
+                            "MIDI 音樂分析報告",
+                        )
+                    )
+                    user_explicitly_demands_music = any(
+                        t in user_lower
+                        for t in ("music analysis", "music_analysis", "midi analysis", "midi_analysis")
+                    )
+                    user_explicitly_demands_video = any(
+                        t in user_lower
+                        for t in ("video analysis", "video_analysis")
+                    )
+
+                    if has_fake_tool_syntax or has_fake_music_report or user_explicitly_demands_music or user_explicitly_demands_video:
+                        logger.warning(
+                            "Model faked tool call text or skipped explicit tool demand without calling functions (fake_syntax=%s, fake_music=%s, req_music=%s, req_video=%s)! Forcing real tool call retry (round %d).",
+                            has_fake_tool_syntax,
+                            has_fake_music_report,
+                            user_explicitly_demands_music,
+                            user_explicitly_demands_video,
+                            rounds,
+                        )
+                        if user_explicitly_demands_music or has_fake_music_report or "music_analysis" in raw_uncleaned or "midi_analysis" in raw_uncleaned:
+                            target_hint = "`music_analysis`（若有 YouTube 連結）或 `midi_analysis(use_latest=True)`（若要直接分析剛轉好的最新 MIDI 檔）"
+                        elif user_explicitly_demands_video or "video_analysis" in raw_uncleaned:
+                            target_hint = "`video_analysis(force_refresh=True)`"
+                        else:
+                            target_hint = "對應的真實ツール関数（如 `music_analysis` / `midi_analysis` / `video_analysis` / `web_search`）"
+
+                        enforce_msg = (
+                            "【システム警告：偽ツール呼び出しテキスト捏造エラー（Fake Tool Call Hallucination）】\n"
+                            "あなたは実際の Function Calling API を実行せず、テキストとして `[Tool: ...]` や架空の分析レポート（OmniLLM-Muse 等）を偽造・過去の会話からコピペして回答しました！\n"
+                            "テキストで `[Tool: ...]` と書くだけではツールは一切実行されません！過去の履歴の誤った分析を使い回すことも厳禁です。\n"
+                            f"テキストの言い訳や前置きは一切不要です。今すぐ直ちに実際の関数 {target_hint} を Function Calling で呼び出してください！"
+                        )
+                        gemini_history.append(content)
+                        gemini_history.append(content_types.to_content({
+                            "role": "user",
+                            "parts": [{"text": enforce_msg}]
+                        }))
+                        response = await asyncio.to_thread(model.generate_content, gemini_history)
+                        self.log_response_info(response)
+                        continue
+
                     has_fake_images = bool(re.search(r"https?://[^\s<>\"]+?\.(?:jpg|jpeg|png|webp|gif)", raw_text, re.IGNORECASE))
                     has_fake_search = any(term in raw_text for term in ("image_search", "crawl_images", "web_search", "我現在馬上搜尋", "為你搜尋", "正在搜尋", "搜尋並提取"))
                     has_fake_sandbox = bool(re.search(r"sandbox:/|/mnt/data/|file:///mnt", raw_text, re.IGNORECASE))

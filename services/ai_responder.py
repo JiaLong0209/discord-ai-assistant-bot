@@ -307,10 +307,30 @@ class AIResponder:
             except Exception as exc:
                 logger.debug("Failed to prefetch YouTube metadata in ai_responder: %s", exc)
 
-        # Check for user requesting re-analysis or complaining about tool usage
+        # Check for user explicitly demanding a specific tool or re-analysis
+        q_lower = question.lower()
         reanalyze_triggers = ("didn't use", "没用工具", "沒用工具", "re-analyze", "reanalyze", "again", "重新", "再分析", "fuck you")
-        if any(t in question.lower() for t in reanalyze_triggers):
-            prompt_question = f"{prompt_question}\n[System Instruction: User explicitly demands re-running the tool. You MUST call video_analysis with force_refresh=True. Do NOT make text-only promises or excuses.]"
+        if any(t in q_lower for t in ("music analysis", "music_analysis", "用 music", "用music")):
+            prompt_question = (
+                f"{prompt_question}\n"
+                "[System Instruction: User explicitly demands executing the `music_analysis` function tool "
+                "(or `midi_analysis(use_latest=True)` if analyzing the already-transcribed MIDI). "
+                "You MUST make an actual Function Calling API invocation NOW. "
+                "NEVER type '[Tool: ...]' as plain text and NEVER copy or reuse previous chat history analysis!]"
+            )
+        elif any(t in q_lower for t in ("midi analysis", "midi_analysis")):
+            prompt_question = (
+                f"{prompt_question}\n"
+                "[System Instruction: User explicitly demands executing the `midi_analysis` function tool (use_latest=True if no new file is attached). "
+                "Make an actual Function Calling API invocation NOW. NEVER type '[Tool: ...]' as plain text!]"
+            )
+        elif any(t in q_lower for t in reanalyze_triggers):
+            prompt_question = (
+                f"{prompt_question}\n"
+                "[System Instruction: User explicitly demands re-running the appropriate analysis tool "
+                "(`music_analysis` / `midi_analysis(use_latest=True)` for music/MIDI, or `video_analysis(force_refresh=True)` for videos). "
+                "Make an actual Function Calling API invocation NOW. NEVER type '[Tool: ...]' as plain text or make text-only excuses.]"
+            )
 
         # Check for images (own + reply)
         if isinstance(source, discord.Message):
